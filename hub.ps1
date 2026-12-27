@@ -14,7 +14,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.1.0-prototype'
+$ScriptVersion = '1.2.0-prototype'
+$script:UpdateInProgress = $false
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PublicDir = Join-Path $Root 'public'
 $AssetsDir = Join-Path $PublicDir 'assets'
@@ -405,6 +406,196 @@ function Send-ServeFileOr404([System.IO.Stream]$Stream, [string]$RelativePath) {
     Send-Static $Stream $RelativePath
 }
 
+# ---------------- самообновление ----------------
+# Источник истины версии — update.json в репозитории. hub читает его по raw-ссылке
+# (общественный репо, без токена), сверяет с локальной $ScriptVersion, при необходимости
+# скачивает архив, проверяет синтаксис, делает резервную копию программного кода
+# и заменяет только программные файлы (секреты, данные, логи, out/ не трогаются).
+
+$UpdateManifestUrl = 'https://raw.githubusercontent.com/Vladimir-png-creator/ANTIRISK-KOMPLEX/main/update.json'
+$UpdateRepoUrl = 'https://github.com/Vladimir-png-creator/ANTIRISK-KOMPLEX/archive/refs/heads/main.zip'
+
+function Get-LocalVersionParts([string]$v) {
+    if ([string]::IsNullOrWhiteSpace($v)) { return ,(@(0,0,0)) }
+    $core = ($v -split '-')[0]
+    $parts = @()
+    foreach ($p in ($core -split '\.')) {
+        $digits = ($p -replace '\D', '')
+        if ([string]::IsNullOrEmpty($digits)) { $parts += 0 } else { $parts += [int]$digits }
+    }
+    while ($parts.Count -lt 3) { $parts += 0 }
+    return ,@($parts[0], $parts[1], $parts[2])
+}
+
+function Compare-Versions([string]$a, [string]$b) {
+    $pa = Get-LocalVersionParts $a
+    $pb = Get-LocalVersionParts $b
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($pa[$i] -gt $pb[$i]) { return 1 }
+        if ($pa[$i] -lt $pb[$i]) { return -1 }
+    }
+    return 0
+}
+
+function Get-UpdateManifest {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $r = Invoke-RestMethod -Uri $UpdateManifestUrl -TimeoutSec 15 -ErrorAction Stop
+        if ($r -and $r.version) { return $r }
+        return $null
+    } catch {
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Default } catch { }
+        return $null
+    }
+}
+
+function Get-UpdateStatus {
+    $current = $ScriptVersion
+    $manifest = Get-UpdateManifest
+    $latest = $null; $available = $false; $error = $null
+    if ($manifest) {
+        $latest = [string]$manifest.version
+        if ((Compare-Versions $current $latest) -lt 0) { $available = $true }
+    } else {
+        $error = 'Не удалось получить манифест обновления (нет сети или не удалось связаться с репозиторием).'
+    }
+    return [pscustomobject]@{
+        ok = (-not $error)
+        current = $current
+        latest = $latest
+        available = $available
+        error = $error
+        checkedAt = (Get-Date).ToString('o')
+    }
+}
+
+function Get-ProgramFiles([string]$BundleRoot) {
+    # файл и подфайлы комплекса — ТОЛЬКО программные, без секретов и данных
+    $exclude = @('.git', 'out', 'node_modules', 'session-snapshot', '_backup-', 'update-check-', '_update')
+    $files = New-Object System.Collections.Generic.List[string]
+    foreach ($file in (Get-ChildItem -LiteralPath $BundleRoot -Recurse -File -Force)) {
+        $rel = $file.FullName.Substring($BundleRoot.Length).TrimStart('\', '/')
+        $top = ($rel -split '[\\/]')[0]
+        if ($exclude -contains $top) { continue }
+        if ($file.Name -match '^session-snapshot-.*\.md$') { continue }
+        if ($file.Name -match '^hub-start\.log') { continue }
+        $files.Add($rel)
+    }
+    return ,@($files)
+}
+
+function Invoke-AppUpdate {
+    $manifest = Get-UpdateManifest
+    if (-not $manifest) {
+        return [pscustomobject]@{ ok = $false; step = 'manifest'; error = 'Не удалось получить манифест обновления. Проверьте подключение.' }
+    }
+    $current = $ScriptVersion
+    $latest = [string]$manifest.version
+    if ((Compare-Versions $current $latest) -ge 0) {
+        return [pscustomobject]@{ ok = $true; skipped = $true; reason = 'up-to-date'; current = $current; latest = $latest; error = $null }
+    }
+
+    $downloadUrl = [string]$manifest.downloadUrl
+    if (-not $downloadUrl) { $downloadUrl = $UpdateRepoUrl }
+
+    $result = @{}
+    $tempRoot = $null
+    try {
+        # скачивание архива
+        $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('antirisk-update-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
+        $zipPath = Join-Path $tempRoot 'bundle.zip'
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+        $result['step'] = 'download'
+
+        # распаковка
+        $extractDir = Join-Path $tempRoot 'extracted'
+        New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force -ErrorAction Stop
+        $result['step'] = 'extract'
+
+        # находим корневую папку архива
+        $bundleDirs = @(Get-ChildItem -LiteralPath $extractDir -Directory)
+        if (-not $bundleDirs -or $bundleDirs.Count -ne 1) {
+            throw 'Архив не содержит ровно одну корневую папку'
+        }
+        $bundleRoot = $bundleDirs[0].FullName
+
+        # проверка структуры архива
+        $newHub = Join-Path $bundleRoot 'hub.ps1'
+        if (-not (Test-Path -LiteralPath $newHub)) { throw 'Архив не содержит hub.ps1' }
+        $publicIndex = Join-Path $bundleRoot 'public\index.html'
+        if (-not (Test-Path -LiteralPath $publicIndex)) { throw 'Архив не содержит public\index.html' }
+        $personCheck = Join-Path $bundleRoot 'modules\person\check.ps1'
+        if (-not (Test-Path -LiteralPath $personCheck)) { throw 'Архив не содержит modules\person\check.ps1' }
+
+        # проверка синтаксиса нового hub.ps1
+        $hubText = [System.IO.File]::ReadAllText($newHub, [System.Text.Encoding]::UTF8)
+        $errors = $null
+        [System.Management.Automation.PSParser]::Tokenize($hubText, [ref]$errors) | Out-Null
+        if ($errors -and $errors.Count -gt 0) { throw 'Новый hub.ps1 содержит синтаксические ошибки' }
+
+        # версии должны совпадать
+        $match = [regex]::Match($hubText, "`$ScriptVersion\s*=\s*'([^']+)'")
+        $newVersion = if ($match.Success) { $match.Groups[1].Value } else { $null }
+        if ($newVersion -ne $latest) { throw "Версия в hub.ps1 ('$newVersion') не совпадает с манифестом ('$latest')" }
+        $result['step'] = 'validate'
+
+        # резервная копия программных файлов
+        $backupRoot = Join-Path $Root ('_backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+        $programFiles = Get-ProgramFiles $bundleRoot
+        $backedUp = 0
+        foreach ($rel in $programFiles) {
+            $src = Join-Path $Root $rel
+            if (Test-Path -LiteralPath $src) {
+                $dst = Join-Path $backupRoot $rel
+                $dstDir = Split-Path -Parent $dst
+                if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
+                Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop
+                $backedUp++
+            }
+        }
+        $result['step'] = 'backup'
+        $result['backup'] = $backupRoot
+        $result['backedUp'] = $backedUp
+
+        # применение обновления
+        $replaced = 0
+        foreach ($rel in $programFiles) {
+            $src = Join-Path $bundleRoot $rel
+            $dst = Join-Path $Root $rel
+            $dstDir = Split-Path -Parent $dst
+            if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
+            Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop
+            $replaced++
+        }
+        $result['step'] = 'apply'
+        $result['replaced'] = $replaced
+
+        return [pscustomobject]@{
+            ok = $true
+            current = $current
+            latest = $latest
+            backup = $backupRoot
+            backedUp = $backedUp
+            replaced = $replaced
+            error = $null
+        }
+    } catch {
+        return [pscustomobject]@{
+            ok = $false
+            step = $result['step']
+            error = $_.Exception.Message
+            current = $current
+            latest = $latest
+        }
+    } finally {
+        try { if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) { Remove-Item -Recurse -Force -LiteralPath $tempRoot -ErrorAction SilentlyContinue } } catch { }
+    }
+}
+
 # ---------------- роутинг ----------------
 function Handle-Request([System.Net.Sockets.TcpClient]$Client) {
     $stream = $Client.GetStream()
@@ -486,7 +677,25 @@ function Handle-Request([System.Net.Sockets.TcpClient]$Client) {
         if ($method -eq 'GET' -and $pathOnly -eq '/history') {
             Send-ServeFileOr404 $stream 'history.html'; return
         }
-        if ($method -eq 'GET' -and $pathOnly -eq '/update') {
+        if ($method -eq 'GET' -and $pathOnly -eq '/api/update') {
+            $status = Get-UpdateStatus
+            $json = ConvertTo-Json -InputObject $status -Depth 5 -Compress
+            Send-Bytes $stream 200 'application/json; charset=utf-8' ([System.Text.Encoding]::UTF8.GetBytes($json))
+            return
+        }
+        if ($method -eq 'POST' -and $pathOnly -eq '/api/update') {
+            # только одно обновление в одно время
+            if ($script:UpdateInProgress) { Send-Text $stream 'Обновление уже выполняется' 'text/plain; charset=utf-8' 409; return }
+            $script:UpdateInProgress = $true
+            try {
+                $result = Invoke-AppUpdate
+                $json = ConvertTo-Json -InputObject $result -Depth 6 -Compress
+                Send-Bytes $stream 200 'application/json; charset=utf-8' ([System.Text.Encoding]::UTF8.GetBytes($json))
+            } finally {
+                $script:UpdateInProgress = $false
+            }
+            return
+        }        if ($method -eq 'GET' -and $pathOnly -eq '/update') {
             Send-ServeFileOr404 $stream 'update.html'; return
         }        if ($method -eq 'GET' -and ($pathOnly -eq '/favicon.png' -or $pathOnly -eq '/favicon.ico')) {
             Send-ServeFileOr404 $stream 'assets/favicon.png'; return

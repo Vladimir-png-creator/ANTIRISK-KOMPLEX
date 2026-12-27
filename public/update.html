@@ -6,35 +6,170 @@
 <title>АНТИРИСК — Проверка обновлений</title>
 <link rel="icon" href="/favicon.png">
 <style>
+  :root { --accent:#3a8dde; --accent2:#7FA8CC; --text:#fff; --muted:#a9bccc; }
   * { box-sizing:border-box; }
   body {
-    margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center;
     background:radial-gradient(1200px 700px at 50% -10%, #1d3a5c 0%, #132c45 45%, #0d2136 100%);
-    color:#fff; font-family:'Segoe UI', system-ui, -apple-system, sans-serif; padding:30px 20px;
+    color:var(--text); font-family:'Segoe UI', system-ui, -apple-system, sans-serif; padding:30px 20px 60px;
   }
+  .brand { text-align:center; margin-bottom:24px; }
+  .brand h1 { font-size:30px; font-weight:800; margin:0 0 6px; letter-spacing:1px; }
+  .brand .sub { color:var(--muted); font-size:13px; letter-spacing:3px; text-transform:uppercase; }
   .card {
-    max-width:600px; width:100%; background:linear-gradient(180deg,#16304a 0%,#10243a 100%);
+    max-width:620px; width:100%; background:linear-gradient(180deg,#16304a 0%,#10243a 100%);
     border:1px solid rgba(127,168,204,.4); border-radius:18px; box-shadow:0 24px 64px rgba(0,0,0,.5);
-    padding:40px 36px; text-align:center;
+    padding:34px 34px 30px; text-align:center;
   }
   .tag { display:inline-block; font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#9cc3ea;
-    background:rgba(58,141,222,.16); border:1px solid rgba(58,141,222,.45); border-radius:999px; padding:5px 14px; margin-bottom:18px; }
-  h1 { font-size:30px; font-weight:800; margin:0 0 10px; letter-spacing:.5px; }
-  p { color:#b9c9d9; font-size:15px; line-height:1.6; margin:0 0 8px; }
-  a.home { display:inline-flex; align-items:center; gap:8px; margin-top:22px; background:#3a8dde; color:#fff; text-decoration:none;
-    padding:12px 26px; border-radius:10px; font-weight:700; font-size:15px; transition:background .15s; }
-  a.home:hover { background:#2f74ba; }
-  .brand { font-size:11px; letter-spacing:3px; text-transform:uppercase; color:#7e92aa; margin-bottom:14px; }
+    background:rgba(58,141,222,.16); border:1px solid rgba(58,141,222,.45); border-radius:999px; padding:5px 14px; margin-bottom:14px; }
+  .ver { font-size:14px; color:var(--muted); margin:0 0 22px; letter-spacing:.5px; }
+  .ver b { color:var(--text); font-size:20px; font-weight:800; letter-spacing:.5px; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:0; cursor:pointer;
+    padding:14px 28px; border-radius:12px; font-size:16px; font-weight:700; letter-spacing:.2px;
+    background:var(--accent); color:#fff; box-shadow:0 8px 22px rgba(58,141,222,.4); transition:transform .15s, box-shadow .15s, opacity .15s; }
+  .btn:hover { transform:translateY(-2px); box-shadow:0 12px 28px rgba(58,141,222,.5); }
+  .btn:disabled { opacity:.55; cursor:not-allowed; transform:none; box-shadow:none; }
+  .btn.ghost { background:transparent; color:var(--muted); box-shadow:none; border:1px solid rgba(127,168,204,.4); }
+  .btn.ghost:hover { color:var(--text); border-color:var(--accent); }
+  .btn-row { display:flex; gap:14px; justify-content:center; flex-wrap:wrap; margin-top:8px; }
+  .status { margin-top:20px; padding:16px 18px; border-radius:12px; background:rgba(13,33,54,.6);
+    border:1px solid rgba(127,168,204,.25); font-size:14px; line-height:1.6; color:var(--muted); display:none; }
+  .status.show { display:block; }
+  .status.ok { border-color:rgba(74,222,128,.5); background:rgba(20,60,38,.45); color:#b7e6c5; }
+  .status.warn { border-color:rgba(250,204,21,.5); background:rgba(58,44,8,.5); color:#f5d983; }
+  .status.err { border-color:rgba(248,113,113,.5); background:rgba(64,26,26,.5); color:#f3b4b4; }
+  .status .lead { font-weight:700; color:var(--text); font-size:15px; margin-bottom:4px; }
+  .status.ok .lead { color:#d3f4de; } .status.warn .lead { color:#fdeea8; } .status.err .lead { color:#f8cacb; }
+  .step { font-family:'Consolas','Courier New',monospace; font-size:12px; color:var(--muted); margin-top:6px; text-align:left; max-height:120px; overflow:auto; }
+  .spinner { display:inline-block; width:14px; height:14px; border:2px solid rgba(255,255,255,.3); border-top-color:#fff; border-radius:50%; animation:spin .8s linear infinite; vertical-align:-2px; margin-right:8px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .home-link { display:inline-block; margin-top:22px; color:var(--muted); text-decoration:none; font-size:13px; letter-spacing:.5px; }
+  .home-link:hover { color:var(--text); }
+  .small { font-size:12px; color:var(--muted); margin-top:14px; }
 </style>
 </head>
 <body>
-  <div class="card">
-    <div class="brand">АНТИРИСК · КОМПЛЕКСНАЯ ПРОВЕРКА КОНТРАГЕНТА</div>
-    <span class="tag">В разработке</span>
+  <div class="brand">
     <h1>Проверка обновлений</h1>
-    <p>Проверка обновлений появится здесь по окончании текущих работ.</p>
-    <p>Заглушка страницы — проверка обновлений сейчас не выполняется.</p>
-    <a class="home" href="/">← На главную</a>
+    <div class="sub">АНТИРИСК · комплексная проверка контрагента</div>
   </div>
+
+  <div class="card">
+    <span class="tag">Самообновление</span>
+    <div class="ver" id="verLine">Версия: <b>…</b></div>
+
+    <div class="btn-row">
+      <button class="btn" id="checkBtn">Проверить обновления</button>
+    </div>
+
+    <div class="status" id="statusBox"></div>
+
+    <div class="btn-row" id="actionRow" style="display:none">
+      <button class="btn" id="updateBtn">Обновить</button>
+      <button class="btn ghost" id="stayBtn">Остаться на текущей</button>
+    </div>
+
+    <div class="small" id="note">Проверка сравнивает вашу версию с релизом на GitHub. Ничего не скачивается без вашего подтверждения.</div>
+    <a class="home-link" href="/">← На главную</a>
+  </div>
+
+  <script>
+    const verLine = document.getElementById('verLine');
+    const statusBox = document.getElementById('statusBox');
+    const checkBtn = document.getElementById('checkBtn');
+    const actionRow = document.getElementById('actionRow');
+    const updateBtn = document.getElementById('updateBtn');
+    const stayBtn = document.getElementById('stayBtn');
+    const note = document.getElementById('note');
+
+    let latest = null;
+    let current = null;
+
+    function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+    function showStatus(kind, lead, body) {
+      statusBox.className = 'status show ' + kind;
+      statusBox.innerHTML = '<div class="lead">' + lead + '</div><div>' + body + '</div>';
+    }
+    function hideStatus() { statusBox.className = 'status'; statusBox.innerHTML = ''; }
+
+    function setBusy(busy, label) {
+      checkBtn.disabled = busy;
+      updateBtn.disabled = busy;
+      stayBtn.disabled = busy;
+      checkBtn.innerHTML = busy ? '<span class="spinner"></span>' + label : 'Проверить обновления';
+    }
+
+    async function check() {
+      setBusy(true, 'Проверяю…');
+      hideStatus(); actionRow.style.display = 'none';
+      try {
+        const r = await fetch('/api/update', { cache: 'no-store' });
+        const d = await r.json();
+        current = d.current || current;
+        latest = d.latest !== undefined ? d.latest : null;
+        verLine.innerHTML = 'Версия: <b>' + esc(current || '—') + '</b>';
+        if (!d.ok) {
+          showStatus('warn', 'Проверить не удалось', esc(d.error || 'Не удалось получить манифест обновления.'));
+          return;
+        }
+        if (d.available) {
+          showStatus('warn', 'Доступно обновление', 'Текущая версия <b>' + esc(d.current) + '</b> → новая версия <b>' + esc(d.latest) + '</b>');
+          actionRow.style.display = 'flex';
+          updateBtn.textContent = 'Обновить (' + d.latest + ')';
+          note.textContent = 'Обновление скачает новую версию, сделает резервную копию программных файлов и заменит их. Секреты, выписки и данные остаются нетронутыми.';
+        } else {
+          showStatus('ok', 'Вы на актуальной версии', 'Версия <b>' + esc(d.current) + '</b> совпадает с опубликованной.');
+          note.textContent = 'Проверить обновления можно в любой момент.';
+        }
+      } catch (e) {
+        showStatus('err', 'Ошибка', 'Не удалось связаться с сервером обновлений. ' + esc(String(e)));
+      } finally {
+        setBusy(false, 'Проверить обновления');
+      }
+    }
+
+    async function apply() {
+      setBusy(true, 'Обновляю…');
+      showStatus('warn', 'Идёт обновление…', '<span class="spinner"></span>Скачиваю, проверяю и применяю. Может занять до минуты.');
+      try {
+        const r = await fetch('/api/update', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+        const d = await r.json();
+        current = d.current || current;
+        verLine.innerHTML = 'Версия: <b>' + esc(current || '—') + '</b>';
+        if (d.ok) {
+          if (d.skipped === true) {
+            showStatus('ok', 'Уже актуально', 'Вы на версии <b>' + esc(d.latest) + '</b> — обновление не нужно.');
+            actionRow.style.display = 'none';
+          } else {
+            showStatus('ok', 'Обновлено до версии ' + esc(d.latest || ''), 'Программные файлы заменены. Резервная копия — <code>' + esc(d.backup || '') + '</code>. Перезапустите программу, чтобы применить изменения: закройте оба окна и запустите снова.');
+            actionRow.style.display = 'none';
+            note.textContent = 'Обновление завершено. Перезапустите программу.';
+          }
+        } else {
+          showStatus('err', 'Обновление не удалось', (d.step ? ('Этап: <b>' + esc(d.step) + '</b>. ') : '') + esc(d.error || 'Неизвестная ошибка.'));
+          actionRow.style.display = 'flex';
+        }
+      } catch (e) {
+        showStatus('err', 'Ошибка связи', esc(String(e)));
+        actionRow.style.display = 'flex';
+      } finally {
+        setBusy(false, 'Обновить');
+      }
+    }
+
+    checkBtn.addEventListener('click', check);
+    updateBtn.addEventListener('click', apply);
+    stayBtn.addEventListener('click', () => { actionRow.style.display = 'none'; hideStatus(); note.textContent = 'Проверка обновлений работает в любой момент — нажмите «Проверить обновления».'; });
+
+    // автопроверка при загрузке
+    check();
+  </script>
 </body>
 </html>

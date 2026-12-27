@@ -1,4 +1,4 @@
-# Секреты — никогда не коммитим
+﻿# Секреты — никогда не коммитим
 modules/person/fedresurs_config.json
 modules/legal/checko.conf
 modules/legal/bank_checkup.conf
@@ -21,3 +21,6 @@ hub-start.log.err
 node_modules/
 *.log
 .DS_Store
+
+# Резервные копии обновления
+_backup-*/
