@@ -78,7 +78,25 @@
   .summary .cap { color:#b9c9d9; font-size:12px; }
   .back-link { display:inline-block; margin-top:14px; font-size:13px; color:#9cc3ea; text-decoration:none; }
   .back-link:hover { color:#fff; }
-  @media(max-width:680px){ .row2, .steps { grid-template-columns:1fr } .btn { min-width:100% } }
+  .report-summary { border-bottom:1px solid rgba(122,169,209,.25); padding-bottom:10px; margin-bottom:12px; }
+  .report-sum-row { display:flex; justify-content:space-between; gap:12px; padding:4px 0; font-size:13px; }
+  .report-cap { color:#8aa0b4; }
+  .report-val { color:#e8eef5; font-weight:600; text-align:right; }
+  .report-people { display:flex; flex-direction:column; gap:6px; }
+  .report-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:8px 10px; background:#14202c; border:1px solid rgba(122,169,209,.18); border-radius:8px; }
+  .report-who { color:#e8eef5; font-weight:600; font-size:13px; }
+  .report-role { display:inline-block; margin-left:6px; padding:1px 7px; border-radius:999px; background:#253547; color:#9cc3ea; font-size:10px; font-weight:600; letter-spacing:.4px; text-transform:uppercase; }
+  .report-cells { display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:flex-end; }
+  .report-status { padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700; letter-spacing:.3px; }
+  .report-status-ожидает { background:#1d2b3a; color:#9aa9bb; }
+  .report-status-ожидает-даты { background:#1d2b3a; color:#9aa9bb; }
+  .report-status:not(.report-status-ошибка):not(.report-status-проверено) { background:#1d2b3a; color:#9aa9bb; }
+  .report-status-проверено { background:#14312a; color:#6adfa8; }
+  .report-status-ошибка { background:#2b1518; color:#ff8a8a; }
+  .report-cell { color:#b9c9d9; font-size:11px; white-space:nowrap; }
+  .report-empty { color:#8aa0b4; font-size:12px; margin:10px 0 0; }
+  .report-foot { color:#6b7d8f; font-size:11px; margin:12px 0 0; }
+  @media(max-width:680px){ .row2, .steps { grid-template-columns:1fr } .btn { min-width:100% } .report-row { flex-direction:column; align-items:flex-start; } .report-cells { justify-content:flex-start; } }
 </style>
 </head>
 <body>
@@ -142,6 +160,65 @@ const fname = document.getElementById('fname');
 const run = document.getElementById('run');
 
 let fileName = '';
+
+// ── состояние сводного отчёта ──
+let reportState = { inn: '', subject: '', legal: null, people: new Map(), bank: { status: 'ожидает' } };
+
+function reportPersonRow(p) {
+  const status = p.status || 'ожидает';
+  const statusClass = (status || '').replace(/\s+/g, '-');
+  const riskTxt = p.risk ? esc(p.risk) : '—';
+  const cov = p.coverage ? esc(p.coverage.checked + '/' + p.coverage.total + ' · ' + p.coverage.percent + '%') : '—';
+  const time = p.elapsed ? esc(String(p.elapsed) + ' с') : '—';
+  const note = p.note ? ' <span style="color:#8aa0b4">· ' + esc(p.note) + '</span>' : '';
+  return '<div class="report-row"><div class="report-who">' + esc(p.fio || '—') + (p.role ? ' <span class="report-role">' + esc(p.role) + '</span>' : '') + '</div>'
+    + '<div class="report-cells"><span class="report-status report-status-' + statusClass + '">' + esc(status) + '</span>'
+    + '<span class="report-cell">риск: ' + riskTxt + '</span>'
+    + '<span class="report-cell">coverage: ' + cov + '</span>'
+    + '<span class="report-cell">' + time + '</span>' + note + '</div></div>';
+}
+function renderReport() {
+  const el = document.getElementById('report-block');
+  if (!el) return;
+  const legal = reportState.legal;
+  const people = Array.from(reportState.people.values());
+  const done = people.filter(p => p.status === 'проверено').length;
+  const pending = people.filter(p => p.status !== 'проверено').length;
+  const risk = legal ? (legal.risk || '—') : '—';
+  const score = legal && legal.score !== undefined && legal.score !== null ? legal.score : '—';
+  const time = legal && legal.elapsed !== undefined && legal.elapsed !== null ? legal.elapsed + ' с' : '—';
+  const findings = legal && legal.findings !== undefined ? legal.findings : null;
+  const bankStatus = reportState.bank ? reportState.bank.status : 'ожидает';
+  const bankFile = reportState.bank && reportState.bank.fileName ? reportState.bank.fileName : '';
+  el.innerHTML =
+    '<div class="report-summary">'
+    + '<div class="report-sum-row"><span class="report-cap">Организация</span><span class="report-val">' + esc(reportState.subject || '—') + (reportState.inn ? ' · ИНН ' + esc(reportState.inn) : '') + '</span></div>'
+    + '<div class="report-sum-row"><span class="report-cap">Юридическая проверка</span><span class="report-val">риск ' + esc(risk) + ' · score ' + esc(String(score)) + ' · ' + esc(time) + (findings !== null ? ' · рисков: ' + esc(String(findings)) : '') + '</span></div>'
+    + '<div class="report-sum-row"><span class="report-cap">Персоналии</span><span class="report-val">' + people.length + ' · проверено ' + done + ' · ожидают ' + pending + '</span></div>'
+    + '<div class="report-sum-row"><span class="report-cap">Банковская выписка</span><span class="report-val">' + (bankFile ? esc(bankFile) + ' — ' : '') + esc(bankStatus) + '</span></div>'
+    + '</div>'
+    + (people.length
+      ? '<div class="report-people">' + people.map(reportPersonRow).join('') + '</div>'
+      : '<p class="report-empty">Персоналии учредителей и руководителя не найдены — проверка ограничена юридической частью.</p>')
+    + '<p class="report-foot">Итог считается по автоматическим проверкам; ручные данные (арбитраж, суды) за человеком.</p>';
+}
+
+function updateReportPerson(idx, data) {
+  if (!reportState.people.has(idx)) {
+    reportState.people.set(idx, { idx: idx, fio: data.fio || '', role: data.role || '' });
+  }
+  const cur = reportState.people.get(idx);
+  Object.assign(cur, data);
+  reportState.people.set(idx, cur);
+  renderReport();
+}
+
+function setReportBank(status, fileName) {
+  if (!reportState.bank) reportState.bank = {};
+  reportState.bank.status = status;
+  if (fileName !== undefined) reportState.bank.fileName = fileName;
+  renderReport();
+}
 
 function checksum(inn) {
   if (!/^\d{10}$/.test(inn) && !/^\d{12}$/.test(inn)) return null;
@@ -305,8 +382,10 @@ function runPersonCheck(fio, birth, idx, inn) {
         let covTxt = '';
         if (cov && cov.total) { covTxt = ' · покрытие ' + cov.checked + '/' + cov.total + (cov.manual ? ' (ручное: ' + cov.manual + ')' : '') + (cov.captcha ? ' (капча: ' + cov.captcha + ')' : '') + ' (' + cov.percent + '%)'; }
         if (sEl2) sEl2.textContent = 'риск: ' + (pr.risk || '—') + ' · score: ' + (pr.score !== undefined && pr.score !== null ? pr.score : '—') + ' · ' + (pr.elapsed !== undefined && pr.elapsed !== null ? pr.elapsed + ' с' : '—') + (statusTxt ? ' · ' + statusTxt : '') + (modeTxt ? ' · режим: ' + modeTxt : '') + covTxt;
+        updateReportPerson(idx, { fio: fio, status: 'проверено', risk: pr.risk, score: pr.score, coverage: cov, elapsed: pr.elapsed, note: statusTxt });
       } else {
         if (sEl2) sEl2.textContent = 'ошибка: ' + ((pd && pd.error) ? pd.error : '—');
+        updateReportPerson(idx, { fio: fio, status: 'ошибка', note: (pd && pd.error) || '—' });
       }
     })
     .catch(() => {
@@ -323,6 +402,7 @@ function runPersonCheck(fio, birth, idx, inn) {
         const sEl3 = el3.querySelector('.s');
         if (sEl3) sEl3.textContent = 'Ошибка вызова';
       }
+      updateReportPerson(idx, { fio: fio, status: 'ошибка', note: 'ошибка вызова' });
     });
 }
 
@@ -340,6 +420,7 @@ function addResolvedPersonCard(fio, note, inn, list) {
     + '<div class="birth-err" role="alert"></div>'
     + '<div class="s">введите дату рождения</div>';
   list.appendChild(div);
+  updateReportPerson(idx, { fio: fio, status: 'ожидает даты' });
   const row = div.querySelector('.birth-row');
   wireBirthRow(row, fio, idx);
   const b = div.querySelector('.birth-input');
@@ -439,23 +520,46 @@ goBtn.addEventListener('click', async () => {
           <div class="bank-loading">Запускаем банковский модуль…</div>
         </div>
         <p class="note" style="margin-top:8px">${esc(fileCap)}</p>
+        <div class="step-note" style="margin-top:18px">Сводный отчёт · итоги полной проверки</div>
+        <div class="card" id="report-block" style="margin-top:8px; border:1px solid rgba(122,169,209,.28); border-radius:12px; padding:16px 18px; background:#0f1824"></div>
         <a href="/" class="back-link">← Вернуться на стартовую</a>
       </div>`;
+    // инициализация сводного отчёта
+    reportState = {
+      inn: inn,
+      subject: subject.ShortName || subject.Name || '',
+      legal: {
+        risk: risk.LevelText || '—',
+        score: (risk.Score !== undefined && risk.Score !== null) ? risk.Score : null,
+        elapsed: data.elapsed_sec,
+        findings: findings.length
+      },
+      people: new Map(),
+      bank: { status: 'ожидает', fileName: fileName || '' }
+    };
+    people.forEach((p, i) => {
+      reportState.people.set(i, { fio: p.fio, role: p.role || '', status: 'ожидает даты' });
+    });
+    renderReport();
     // запуск банковского модуля (шаблон wizard → /ensure → iframe)
     const bankPanel = document.getElementById('bank-panel');
     if (bankPanel) {
+      setReportBank('загружается…', fileName || '');
       fetch('/ensure?mod=bank')
         .then(r => r.json())
         .then(d => {
           if (d && d.ok && d.url) {
             bankPanel.innerHTML = '<iframe title="Банковский модуль" src="' + esc(d.url) + '" loading="lazy"></iframe>';
+            setReportBank('загружен — анализ в iframe ниже', fileName || '');
           } else {
             const detail = (d && d.detail) || '—';
             bankPanel.innerHTML = '<div class="bank-err">Не удалось запустить банковский модуль: ' + esc(detail) + '<div style="margin-top:10px"><a class="back-link" href="/module?mod=bank">Открыть банковскую проверку →</a></div></div>';
+            setReportBank('недоступен: ' + detail, fileName || '');
           }
         })
         .catch(() => {
           bankPanel.innerHTML = '<div class="bank-err">Хаб недоступен — <a class="back-link" href="/module?mod=bank">открыть банковскую проверку</a></div>';
+          setReportBank('хаб недоступен', fileName || '');
         });
     }
     // мастер спрашивает у пользователя дату рождения; проверка запускается после ввода

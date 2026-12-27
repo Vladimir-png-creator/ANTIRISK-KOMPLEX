@@ -14,7 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.2.1'
+$ScriptVersion = '1.2.2'
 $script:ChildProcesses = @{}  # mod -> [System.Diagnostics.Process] для корректной остановки при /exit и после обновления
 $script:UpdateInProgress = $false
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
