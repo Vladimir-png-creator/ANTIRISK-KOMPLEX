@@ -90,20 +90,24 @@ function Invoke-Checko {
         return $null
     }
 
-    # ВАЖНО: используем -f, а не "$script:CheckoBase/$Method?key=" — в такой строке
-    # PowerShell неоднозначно разбирает $Method и ?key, и URL собирается неверно
-    # (/v2/=key вместо /v2/company?key=key), из-за чего API отвечает 401 «не указан ключ».
-    $url = '{0}/{1}?key={2}' -f $script:CheckoBase, $Method, [Uri]::EscapeDataString($key)
+    # Ключ передаём в POST-теле {"key": ...}, а не в URL: ключ не должен
+    # появляться в логах, истории запросов и прокси. Параметры не-секретных данных
+    # (inn, ogrn, role, law, limit, page, ...) остаются в query-строке.
+    $url = '{0}/{1}' -f $script:CheckoBase, $Method
+    $qs = @()
     foreach ($k in $Params.Keys) {
         $v = "$($Params[$k])"
         if (-not [string]::IsNullOrEmpty($v)) {
-            $url += '&' + [Uri]::EscapeDataString($k) + '=' + [Uri]::EscapeDataString($v)
+            $qs += [Uri]::EscapeDataString($k) + '=' + [Uri]::EscapeDataString($v)
         }
     }
+    if ($qs.Count -gt 0) { $url += '?' + ($qs -join '&') }
+    $body = (@{ key = $key } | ConvertTo-Json -Compress)
 
     Write-CheckLog -Stage 'ЧЕККО' -Message ("Запрос /{0}" -f $Method) -Level 'info'
 
-    $r = Invoke-HttpGet -Url $url -Session $Session -TimeoutSec 40
+    $headers = @{ 'Content-Type' = 'application/json'; Accept = 'application/json' }
+    $r = Invoke-HttpPost -Url $url -Body $body -Headers $headers -Session $Session -TimeoutSec 40
     if (-not $r.Ok) {
         Write-CheckLog -Stage 'ЧЕККО' -Message "Запрос /$Method не выполнился (код $($r.StatusCode)): $($r.Error)" -Level 'warn'
         return $null

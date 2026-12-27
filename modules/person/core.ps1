@@ -7,15 +7,7 @@ $script:UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 # и госсайты с ним не соединяются - ошибка «Базовое соединение закрыто».
 # Включаем всё, что умеет система, включая TLS 1.3 там, где он есть.
 try {
-    $protocols = [Net.SecurityProtocolType]::Tls12
-    try { $protocols = $protocols -bor [Net.SecurityProtocolType]::Tls11 } catch { }
-    try { $protocols = $protocols -bor [Net.SecurityProtocolType]::Tls } catch { }
-    # TLS 1.3 есть только в новых .NET; в 5.1 его нет - потому в try
-    try {
-        $tls13 = [Enum]::Parse([Net.SecurityProtocolType], 'Tls13')
-        $protocols = $protocols -bor $tls13
-    } catch { }
-    [Net.ServicePointManager]::SecurityProtocol = $protocols
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 } catch { }
 
 # В .NET Framework 4.7+ можно разрешить системные шифры - часто именно это
@@ -28,9 +20,21 @@ try {
 } catch { }
 
 # Часть госресурсов отдаёт неполную цепочку сертификата. Ошибка не в нашем коде,
-# поэтому проверку сертификата отключаем - только для чтения открытых данных.
+# поэтому проверку сертификата отключаем ТОЛЬКО для этих хостов. Для всех остальных
+# хостов проверка остаётся строгой (errors == 0 - дефолтное поведение .NET).
+$script:CertBypassHosts = @('fedsfm.ru', 'minjust.gov.ru')
 try {
-    [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+    [Net.ServicePointManager]::ServerCertificateValidationCallback = {
+        param($sender, $cert, $chain, $errors)
+        $hostName = ''
+        try { $hostName = [string]$sender.Host } catch { }
+        if (-not $hostName) { try { $hostName = [string]$sender.Address } catch { } }
+        $hostName = ($hostName -split ':')[0].ToLower()
+        foreach ($h in $script:CertBypassHosts) {
+            if ($hostName -eq $h -or $hostName.EndsWith('.' + $h)) { return $true }
+        }
+        return ($errors -eq 0)
+    }
 } catch { }
 
 $script:DefaultTimeout = 15

@@ -27,10 +27,12 @@ function Write-CheckLog {
             Message = $Message
             Level   = $Level
         })
-    # в консоль выводим и ошибки, и предупреждения: иначе переход на резервный
-    # канал (curl) не виден и причину сбоя не найти
-    if ($Level -eq 'error') { Write-Host "  [x] $Stage - $Message" -ForegroundColor Red }
-    elseif ($Level -eq 'warn') { Write-Host "  [!] $Stage - $Message" -ForegroundColor DarkYellow }
+    # в консоль выводим и ошибки, и предупреждения, если проверка не вызвана с -Json:
+    # при -Json stdout предназначен для JSON-выхода, и вывод журнала может его испортить
+    if (-not $script:SilentCheckLog) {
+        if ($Level -eq 'error') { Write-Host "  [x] $Stage - $Message" -ForegroundColor Red }
+        elseif ($Level -eq 'warn') { Write-Host "  [!] $Stage - $Message" -ForegroundColor DarkYellow }
+    }
 }
 
 function Get-CheckLog { return $script:CheckLog }
@@ -178,26 +180,31 @@ function Invoke-Curl {
 #>
 $script:CertBypassHosts = @('fedsfm.ru', 'minjust.gov.ru')
 
+# Хост-aware callback: отключает проверку сертификата ТОЛЬКО для хостов,
+# которые отдают неполную цепочку ($script:CertBypassHosts). Для всех остальных
+# хостов проверка остаётся строгой (errors == 0 — дефолтное поведение .NET).
+# Раньше callback возвращал $true для всех хостов после первого запроса к
+# fedsfm.ru, и ключи от api-checko/api-assist уходили без проверки сертификата
+# на всех хостах.
+try {
+    [Net.ServicePointManager]::ServerCertificateValidationCallback = {
+        param($sender, $cert, $chain, $errors)
+        $hostName = ''
+        try { $hostName = [string]$sender.Host } catch { }
+        if (-not $hostName) { try { $hostName = [string]$sender.Address } catch { } }
+        $hostName = ($hostName -split ':')[0].ToLower()
+        foreach ($h in $script:CertBypassHosts) {
+            if ($hostName -eq $h -or $hostName.EndsWith('.' + $h)) { return $true }
+        }
+        return ($errors -eq 0)
+    }
+} catch { }
+
 function Invoke-SetHostCertBypass {
     param([string]$Url)
-    if (-not $Url) { return }
-    try {
-        $hostName = ''
-        if ($Url -match '^https?://([^/:]+)') { $hostName = $Matches[1].ToLower() }
-        $shouldBypass = $false
-        foreach ($h in $script:CertBypassHosts) {
-            if ($hostName -eq $h -or $hostName.EndsWith('.' + $h)) { $shouldBypass = $true; break }
-        }
-        if (-not $shouldBypass) { return }
-
-        $cb = [Net.ServicePointManager]::ServerCertificateValidationCallback
-        if (-not $cb) {
-            [Net.ServicePointManager]::ServerCertificateValidationCallback = {
-                param($sender, $cert, $chain, $errors)
-                return $true
-            }
-        }
-    } catch { }
+    # no-op теперь: проверка перенесена внутрь callback, host проверяется автоматически.
+    # Оставлено для совместимости с Invoke-HttpRequest.
+    return
 }
 
 # ─────────────────────────── HTTP ───────────────────────────
@@ -230,7 +237,7 @@ function Invoke-HttpRequest {
             $req.UserAgent = if ($Session) { $Session.UserAgent } else { 'Mozilla/5.0' }
             $req.AllowAutoRedirect = $true
             $req.MaximumAutomaticRedirections = 5
-            try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 } catch {}
+            try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
             $req.CookieContainer = New-Object Net.CookieContainer
 
             # КРИТИЧНО для Windows PowerShell 5.1 (.NET Framework): часть

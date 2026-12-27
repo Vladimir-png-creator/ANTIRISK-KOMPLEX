@@ -62,7 +62,7 @@ $ErrorActionPreference = 'Stop'
 # Консоль в UTF-8: иначе кириллица в выводе поедет на PowerShell 5.1
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$ScriptVersion = '3.1.0'
+$ScriptVersion = '3.7.4'
 
 $scriptDir = $PSScriptRoot
 if ([string]::IsNullOrEmpty($scriptDir)) {
@@ -181,6 +181,25 @@ if ($Json) {
         threshold   = $result.Risk.Threshold
         reasons     = @($result.Risk.Reasons)
         elapsed     = $result.ElapsedSec
+        coverage    = $(
+            $total = @($result.Results).Count
+            $manual = @($result.Results | Where-Object { $_.Status -eq 'manual' }).Count
+            $captcha = @($result.Results | Where-Object { $_.Status -eq 'captcha' }).Count
+            $found = @($result.Results | Where-Object { $_.Status -eq 'found' }).Count
+            $notFound = @($result.Results | Where-Object { $_.Status -eq 'not_found' }).Count
+            $error = @($result.Results | Where-Object { $_.Status -eq 'error' }).Count
+            $checked = $found + $notFound
+            [pscustomobject]@{
+                total       = $total
+                checked     = $checked
+                found       = $found
+                not_found   = $notFound
+                manual      = $manual
+                captcha     = $captcha
+                error       = $error
+                percent     = $(if ($total -gt 0) { [math]::Round(100.0 * $checked / $total, 1) } else { 0 })
+            }
+        )
         mode        = $result.Mode
         mode_text   = (Get-CheckModeText $result.Mode)
         fio_auto    = $result.FioAuto

@@ -28,6 +28,8 @@ param(
     [string]$FedresursPassword
 )
 
+$ScriptVersion = '4.8'
+
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 . (Join-Path $root 'engine.ps1')
@@ -43,6 +45,7 @@ if (-not $target) {
     exit 1
 }
 
+if ($Json) { $script:SilentCheckLog = $true }
 if (-not $Quiet) {
     Write-Host ''
     Write-Host '  АНТИРИСК PRO - проверка контрагента' -ForegroundColor Cyan

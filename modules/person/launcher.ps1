@@ -920,11 +920,11 @@ function Get-AboutPage {
   </div>
   <form method="POST" action="/save-fedresurs-config" class="settings-form">
     <div class="s-row"><label>Ключ api-assist (опционально)</label>
-      <input type="text" name="api_assist_key" value="{{API_ASSIST_KEY}}" placeholder="напр. 6c0487c8..."></div>
+      <input type="password" name="api_assist_key" placeholder="{{API_ASSIST_KEY_PH}}" autocomplete="off"></div>
     <div class="s-row"><label>Логин ЕФРСБ (опционально)</label>
-      <input type="text" name="login" value="{{LOGIN}}" autocomplete="off"></div>
+      <input type="text" name="login" placeholder="{{LOGIN_PH}}" autocomplete="off"></div>
     <div class="s-row"><label>Пароль ЕФРСБ</label>
-      <input type="password" name="password" value="{{PASSWORD}}" autocomplete="off"></div>
+      <input type="password" name="password" placeholder="{{PASSWORD_PH}}" autocomplete="off"></div>
     <div class="s-row-check"><label><input type="checkbox" name="use_demo" {{USE_DEMO}}> Демо-контур (тестовые данные)</label></div>
     {{MESSAGE}}
     <p class="legal-back">
@@ -957,9 +957,13 @@ function Get-AboutPage {
         }
     }
     $body = $body.Replace('{{VERSION}}', $ScriptVersion)
-    $body = $body.Replace('{{LOGIN}}', (ConvertTo-HtmlText $loginV))
-    $body = $body.Replace('{{PASSWORD}}', (ConvertTo-HtmlText $passV))
-    $body = $body.Replace('{{API_ASSIST_KEY}}', (ConvertTo-HtmlText $keyV))
+    # Значения секретов не отображаем — показываем только признак «задан»
+    $keyPh = if (-not [string]::IsNullOrEmpty($keyV)) { 'ключ задан — введите для замены' } else { 'напр. 6c0487c8...' }
+    $loginPh = if (-not [string]::IsNullOrEmpty($loginV)) { 'логин задан — введите для изменения' } else { 'введите логин' }
+    $passPh = if (-not [string]::IsNullOrEmpty($passV)) { 'пароль задан — введите для изменения' } else { 'введите пароль' }
+    $body = $body.Replace('{{API_ASSIST_KEY_PH}}', (ConvertTo-HtmlText $keyPh))
+    $body = $body.Replace('{{LOGIN_PH}}', (ConvertTo-HtmlText $loginPh))
+    $body = $body.Replace('{{PASSWORD_PH}}', (ConvertTo-HtmlText $passPh))
     $body = $body.Replace('{{USE_DEMO}}', $demo)
     $msgHtml = ''
     if (-not [string]::IsNullOrEmpty($Message)) {
@@ -1794,6 +1798,25 @@ public static class ConHider {
     }
 }
 
+function Test-SameOriginRequest {
+    param([hashtable]$Headers, [int]$Port)
+    $allowed = @("127.0.0.1:$Port", "localhost:$Port")
+    if ($Headers.ContainsKey('host')) {
+        $h = ([string]$Headers['host']).ToLowerInvariant()
+        if ($allowed -notcontains $h) { return $false }
+    }
+    if ($Headers.ContainsKey('origin')) {
+        $o = ([string]$Headers['origin']).ToLowerInvariant()
+        $ok = $false
+        foreach ($a in $allowed) { if ($o -eq ('http://' + $a)) { $ok = $true; break } }
+        if (-not $ok) { return $false }
+    }
+    if ($Headers.ContainsKey('sec-fetch-site')) {
+        $fs = ([string]$Headers['sec-fetch-site']).ToLowerInvariant()
+        if ($fs -ne 'same-origin' -and $fs -ne 'none') { return $false }
+    }
+    return $true
+}
 function Test-PortFree {
     param([int]$Port)
     $probe = $null
@@ -1919,6 +1942,15 @@ while ($true) {
         if ($qpos -ge 0) { $routePath = $routePath.Substring(0, $qpos) }
 
         Write-Host ('   ' + $method + ' ' + $target) -ForegroundColor DarkGray
+
+        # origin-check для ручек, меняющих состояние (CSRF / DNS rebinding)
+        $isStateChange = $false
+        if ($method -eq 'POST' -and ($routePath -eq '/save-fedresurs-config' -or $routePath -eq '/shutdown' -or $routePath -eq '/update-apply' -or $routePath -eq '/check' -or $routePath -eq '/captcha' -or $routePath -eq '/update-check')) { $isStateChange = $true }
+        if ($isStateChange -and -not (Test-SameOriginRequest -Headers $req.Headers -Port $activePort)) {
+            $forbidden = [System.Text.Encoding]::UTF8.GetBytes('Forbidden')
+            Send-HttpResponse -Stream $stream -Status 403 -StatusText 'Forbidden' -ContentType 'text/plain' -Body $forbidden
+            continue
+        }
 
         # --- главная
         if ($routePath -eq '/favicon.png' -or $routePath -eq '/favicon.ico') {

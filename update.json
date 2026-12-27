@@ -1,6 +1,6 @@
 {
-  "version": "1.2.0-prototype",
+  "version": "1.2.1",
   "downloadUrl": "https://github.com/Vladimir-png-creator/ANTIRISK-KOMPLEX/archive/refs/heads/main.zip",
   "publishedAt": "2026-12-27",
-  "notes": "Самообновление для всего комплекса: проверка версии, скачивание, резервная копия и безопасное применение."
+  "notes": "v1.2.1: origin-проверка и таймауты, хост-aware TLS, /health для модулей, остановка дочерних процессов, coverage в JSON person, секреты не выводятся в форме, унификация версий, .gitignore с датами, синтаксис архива, скрытый text-1c, ключи в POST-теле."
 }

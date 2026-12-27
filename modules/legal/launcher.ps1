@@ -774,6 +774,25 @@ body{margin:0;background-color:var(--bg);
 
 # ─────────────────────────── разбор запроса ───────────────────────────
 
+function Test-SameOriginRequest {
+    param([hashtable]$Headers, [int]$Port)
+    $allowed = @("127.0.0.1:$Port", "localhost:$Port")
+    if ($Headers.ContainsKey('host')) {
+        $h = ([string]$Headers['host']).ToLowerInvariant()
+        if ($allowed -notcontains $h) { return $false }
+    }
+    if ($Headers.ContainsKey('origin')) {
+        $o = ([string]$Headers['origin']).ToLowerInvariant()
+        $ok = $false
+        foreach ($a in $allowed) { if ($o -eq ('http://' + $a)) { $ok = $true; break } }
+        if (-not $ok) { return $false }
+    }
+    if ($Headers.ContainsKey('sec-fetch-site')) {
+        $fs = ([string]$Headers['sec-fetch-site']).ToLowerInvariant()
+        if ($fs -ne 'same-origin' -and $fs -ne 'none') { return $false }
+    }
+    return $true
+}
 function Read-HttpRequest {
     param([Net.Sockets.TcpClient]$Client)
 
@@ -1292,6 +1311,15 @@ try {
             $req = Read-HttpRequest -Client $client
             if (-not $req) { continue }
 
+            # origin-check: state-changing и запускающие ручки — только same-origin
+            $isStateChange = $false
+            if ($req.Method -eq 'POST' -and $req.Path -match '^/(update-apply|shutdown|update-check)$') { $isStateChange = $true }
+            if ($req.Method -eq 'GET'  -and $req.Path -match '^/(exit|update-apply)$') { $isStateChange = $true }
+            if ($isStateChange -and -not (Test-SameOriginRequest -Headers $req.Headers -Port $activePort)) {
+                Send-Response -Client $client -Status 403 -StatusText 'Forbidden' -ContentType 'text/plain' -Body ([System.Text.Encoding]::UTF8.GetBytes('Forbidden'))
+                continue
+            }
+
             switch -Regex ($req.Path) {
 
                 '^/$' {
@@ -1451,6 +1479,11 @@ try {
                     $cd = 'attachment; filename*=UTF-8''''' + [uri]::EscapeDataString($fname) + ''''
                     Send-Response -Client $client -ContentType 'text/plain' -Body $bytes `
                         -ExtraHeaders @{ 'Content-Disposition' = $cd }
+                }
+
+                '^/health$' {
+                    $healthBody = [System.Text.Encoding]::UTF8.GetBytes('{"status":"ok","version":"' + $ScriptVersion + '"}')
+                    Send-Response -Client $client -ContentType 'application/json; charset=utf-8' -Body $healthBody
                 }
 
                 '^/favicon\.(png|ico)$' {

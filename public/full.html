@@ -301,7 +301,10 @@ function runPersonCheck(fio, birth, idx, inn) {
         const pr = pd.result;
         const statusTxt = pr.resolved ? (pr.resolved.status || '') : '';
         const modeTxt = pr.mode_text || '';
-        if (sEl2) sEl2.textContent = 'риск: ' + (pr.risk || '—') + ' · score: ' + (pr.score !== undefined && pr.score !== null ? pr.score : '—') + ' · ' + (pr.elapsed !== undefined && pr.elapsed !== null ? pr.elapsed + ' с' : '—') + (statusTxt ? ' · ' + statusTxt : '') + (modeTxt ? ' · режим: ' + modeTxt : '');
+        const cov = pr.coverage;
+        let covTxt = '';
+        if (cov && cov.total) { covTxt = ' · покрытие ' + cov.checked + '/' + cov.total + (cov.manual ? ' (ручное: ' + cov.manual + ')' : '') + (cov.captcha ? ' (капча: ' + cov.captcha + ')' : '') + ' (' + cov.percent + '%)'; }
+        if (sEl2) sEl2.textContent = 'риск: ' + (pr.risk || '—') + ' · score: ' + (pr.score !== undefined && pr.score !== null ? pr.score : '—') + ' · ' + (pr.elapsed !== undefined && pr.elapsed !== null ? pr.elapsed + ' с' : '—') + (statusTxt ? ' · ' + statusTxt : '') + (modeTxt ? ' · режим: ' + modeTxt : '') + covTxt;
       } else {
         if (sEl2) sEl2.textContent = 'ошибка: ' + ((pd && pd.error) ? pd.error : '—');
       }

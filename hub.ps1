@@ -14,7 +14,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.2.0-prototype'
+$ScriptVersion = '1.2.1'
+$script:ChildProcesses = @{}  # mod -> [System.Diagnostics.Process] для корректной остановки при /exit и после обновления
 $script:UpdateInProgress = $false
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PublicDir = Join-Path $Root 'public'
@@ -51,12 +52,33 @@ function Select-Port([int]$Start, [int]$End, [int]$Exact) {
     return 0
 }
 
-$activePort = Select-Port 8800 8810 $Port
+$activePort = Select-Port 8840 8850 $Port
 if ($activePort -eq 0) {
-    Write-Host 'Не нашёл свободный порт 8800-8810. Можно указать порт явно: .\hub.ps1 -Port 9000' -ForegroundColor Red
+    Write-Host 'Не нашёл свободный порт 8840-8850. Можно указать порт явно: .\hub.ps1 -Port 9000' -ForegroundColor Red
     exit 1
 }
 
+# ---------------- проверка источника запроса (CSRF / DNS rebinding) ----------------
+# Принимаем токен только в своём origin: Host + Origin + Sec-Fetch-Site
+function Test-SameOriginRequest {
+    param([string]$HostHeader, [string]$Origin, [string]$SecFetchSite, [int]$Port)
+    $allowed = @("127.0.0.1:$Port", "localhost:$Port")
+    if ($HostHeader) {
+        $h = $HostHeader.ToLowerInvariant()
+        if ($allowed -notcontains $h) { return $false }
+    }
+    if ($Origin) {
+        $o = $Origin.ToLowerInvariant()
+        $ok = $false
+        foreach ($a in $allowed) { if ($o -eq ('http://' + $a)) { $ok = $true; break } }
+        if (-not $ok) { return $false }
+    }
+    if ($SecFetchSite) {
+        $fs = $SecFetchSite.ToLowerInvariant()
+        if ($fs -ne 'same-origin' -and $fs -ne 'none') { return $false }
+    }
+    return $true
+}
 # ---------------- чтение тела запроса (для POST) ----------------
 function Read-RequestBody {
     param([System.IO.Stream]$Stream, [int]$ContentLength)
@@ -171,8 +193,18 @@ function Save-Settings {
     }
     # legal: bank-checkup
     if ($Body.PSObject.Properties.Name -contains 'checkupEmail' -or $Body.PSObject.Properties.Name -contains 'checkupPassword') {
-        $email = if ($Body.PSObject.Properties.Name -contains 'checkupEmail') { [string]$Body.checkupEmail } else { '' }
-        $pass = if ($Body.PSObject.Properties.Name -contains 'checkupPassword') { [string]$Body.checkupPassword } else { '' }
+        $email = ''; $pass = ''
+        # сохраняем уже существующие данные как базовый набор: частичное обновление
+        try {
+            if (Test-Path -LiteralPath $LegalCheckup) {
+                foreach ($line in (Get-Content -LiteralPath $LegalCheckup -Encoding UTF8)) {
+                    if ($line -match '^\s*BANK_CHECKUP_EMAIL\s*=\s*(.+?)\s*$') { $email = $Matches[1] }
+                    if ($line -match '^\s*BANK_CHECKUP_PASSWORD\s*=\s*(.+?)\s*$') { $pass = $Matches[1] }
+                }
+            }
+        } catch { }
+        if ($Body.PSObject.Properties.Name -contains 'checkupEmail') { $email = [string]$Body.checkupEmail }
+        if ($Body.PSObject.Properties.Name -contains 'checkupPassword') { $pass = [string]$Body.checkupPassword }
         try {
             $emailLine = 'BANK_CHECKUP_EMAIL=' + $email
             $passLine = 'BANK_CHECKUP_PASSWORD=' + $pass
@@ -192,6 +224,14 @@ function Save-Settings {
 }
 
 # ---------------- запуск модуля ----------------
+function Test-ModuleAlive {
+    param([string]$Mod, [int]$Port)
+    $url = "http://127.0.0.1:$Port/health"
+    try {
+        $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+        return $true
+    } catch { return $false }
+}
 function Start-VirtualFilePath($Path) {
     return "`"$Path`""
 }
@@ -200,7 +240,7 @@ function Ensure-Module([string]$mod) {
         return [pscustomobject]@{ ok = $false; detail = 'Неизвестный модуль: ' + $mod }
     }
     $m = $Modules[$mod]
-    if (Test-PortOpen $m.Port) {
+    if (Test-ModuleAlive -Mod $mod -Port $m.Port) {
         return [pscustomobject]@{ ok = $true; url = "http://127.0.0.1:$($m.Port)/"; reused = $true }
     }
     if (-not (Test-Path -LiteralPath $m.Script)) {
@@ -215,13 +255,14 @@ function Ensure-Module([string]$mod) {
         $psi.Arguments = $argStr
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
-        [System.Diagnostics.Process]::Start($psi) | Out-Null
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($null -ne $proc) { $script:ChildProcesses[$mod] = $proc }
     } catch {
         return [pscustomobject]@{ ok = $false; detail = 'Не удалось запустить модуль: ' + $_.Exception.Message }
     }
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Milliseconds 500
-        if (Test-PortOpen $m.Port) {
+        if (Test-ModuleAlive -Mod $mod -Port $m.Port) {
             return [pscustomobject]@{ ok = $true; url = "http://127.0.0.1:$($m.Port)/" }
         }
     }
@@ -283,10 +324,8 @@ function Invoke-ModuleCheck([string]$mod, [hashtable]$subject) {
             }
             $args = @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File', $checkScript, '-Json')
             if ($subject.inn) { $args += @('-Inn', [string]($subject.inn -replace '[^0-9]', '')) }
-            else {
-                $args += @('-Fio', ([string]$subject.fio -replace '"', ''))
-                if ($subject.birth) { $args += @('-Birth', [string]$subject.birth) }
-            }
+            if ($subject.fio) { $args += @('-Fio', ([string]$subject.fio -replace '"', '')) }
+            if ($subject.birth) { $args += @('-Birth', [string]$subject.birth) }
             $r = Invoke-ModuleProcess -FilePath $psExe -ArgList $args -TimeoutSec 180
             if ($r.timedOut) { $envelope.error = 'Превышено время ожидания проверки (180 с)'; return $envelope }
             # exit-код не надёжно читается через Start-Process с файловым перенаправлением —
@@ -317,7 +356,7 @@ function Invoke-ModuleCheck([string]$mod, [hashtable]$subject) {
             Get-ChildItem -LiteralPath $tmpOut -Filter '*.json' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
             $args = @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File', $checkScript, '-Json', '-Quiet', '-OutDir', $tmpOut)
             if ($subject.inn) { $args += @('-Inn', [string]($subject.inn -replace '[^0-9]', '')) }
-            else { $args += @('-Query', ([string]$subject.query -replace '"', '')) }
+            if ($subject.query) { $args += @('-Query', ([string]$subject.query -replace '"', '')) }
             $r = Invoke-ModuleProcess -FilePath $psExe -ArgList $args -TimeoutSec 240
             if ($r.timedOut) { $envelope.error = 'Превышено время ожидания проверки (240 с)'; return $envelope }
             # exit-код не надёжно читается через Start-Process с файловым перенаправлением —
@@ -360,7 +399,11 @@ function Send-Bytes([System.IO.Stream]$Stream, [int]$Status, [string]$ContentTyp
     $statusLine = switch ($Status) {
         200 { '200 OK' }
         400 { '400 Bad Request' }
+        403 { '403 Forbidden' }
         404 { '404 Not Found' }
+        409 { '409 Conflict' }
+        413 { '413 Payload Too Large' }
+        415 { '415 Unsupported Media Type' }
         500 { '500 Internal Server Error' }
         default { '200 OK' }
     }
@@ -472,13 +515,16 @@ function Get-UpdateStatus {
 function Get-ProgramFiles([string]$BundleRoot) {
     # файл и подфайлы комплекса — ТОЛЬКО программные, без секретов и данных
     $exclude = @('.git', 'out', 'node_modules', 'session-snapshot', '_backup-', 'update-check-', '_update')
+    $secretRelPaths = @('modules/person/fedresurs_config.json', 'modules/legal/checko.conf', 'modules/legal/bank_checkup.conf', 'modules/person/fssp_cache.json')
     $files = New-Object System.Collections.Generic.List[string]
     foreach ($file in (Get-ChildItem -LiteralPath $BundleRoot -Recurse -File -Force)) {
-        $rel = $file.FullName.Substring($BundleRoot.Length).TrimStart('\', '/')
-        $top = ($rel -split '[\\/]')[0]
+        $rel = $file.FullName.Substring($BundleRoot.Length).TrimStart('\', '/').Replace('\', '/')
+        $top = ($rel -split '/')[0]
         if ($exclude -contains $top) { continue }
         if ($file.Name -match '^session-snapshot-.*\.md$') { continue }
         if ($file.Name -match '^hub-start\.log') { continue }
+        if ($secretRelPaths -contains $rel) { continue }
+        if ($file.Name -match '(fedresurs_config\.json|checko\.conf|bank_checkup\.conf|fssp_cache\.json|\.env|\.key$|\.pfx$|\.pem$)') { continue }
         $files.Add($rel)
     }
     return ,@($files)
@@ -530,11 +576,17 @@ function Invoke-AppUpdate {
         $personCheck = Join-Path $bundleRoot 'modules\person\check.ps1'
         if (-not (Test-Path -LiteralPath $personCheck)) { throw 'Архив не содержит modules\person\check.ps1' }
 
+        # проверка синтаксиса всех .ps1 в архиве
+        $psFiles = Get-ChildItem -LiteralPath $bundleRoot -Recurse -Filter '*.ps1' -File
+        foreach ($psFile in $psFiles) {
+            $text = [System.IO.File]::ReadAllText($psFile.FullName, [System.Text.Encoding]::UTF8)
+            $errors = $null
+            [System.Management.Automation.PSParser]::Tokenize($text, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) { throw "Синтаксическая ошибка в .ps1: $($psFile.FullName.Substring($bundleRoot.Length).TrimStart('\\','/'))" }
+        }
+
         # проверка синтаксиса нового hub.ps1
         $hubText = [System.IO.File]::ReadAllText($newHub, [System.Text.Encoding]::UTF8)
-        $errors = $null
-        [System.Management.Automation.PSParser]::Tokenize($hubText, [ref]$errors) | Out-Null
-        if ($errors -and $errors.Count -gt 0) { throw 'Новый hub.ps1 содержит синтаксические ошибки' }
 
         # версии должны совпадать
         $match = [regex]::Match($hubText, "`$ScriptVersion\s*=\s*'([^']+)'")
@@ -574,6 +626,7 @@ function Invoke-AppUpdate {
         $result['step'] = 'apply'
         $result['replaced'] = $replaced
 
+        Stop-ChildModules
         return [pscustomobject]@{
             ok = $true
             current = $current
@@ -596,10 +649,24 @@ function Invoke-AppUpdate {
     }
 }
 
+# ---------------- остановка дочерних процессов ----------------
+function Stop-ChildModules {
+    # гасим модули, запущенные хабом: /exit и обновление должны дождаться перезапуска
+    foreach ($key in @($script:ChildProcesses.Keys)) {
+        try {
+            $p = $script:ChildProcesses[$key]
+            if ($null -ne $p -and -not $p.HasExited) { $p.Kill() }
+        } catch { }
+    }
+    $script:ChildProcesses.Clear()
+}
 # ---------------- роутинг ----------------
 function Handle-Request([System.Net.Sockets.TcpClient]$Client) {
     $stream = $Client.GetStream()
     try {
+        # таймаут чтения: зависшее соединение не должно блокировать хаб навсегда.
+        # 15 с на чтение заголовков/тела; для POST настройки/обновления этого достаточно.
+        try { $stream.ReadTimeout = 15000 } catch { }
         # прочитать запрос байт-в-байт: StreamReader заранее съедает тело в буфер и ждёт его из сокета — дедлок
         $rawTemp = New-Object byte[] 4096
         $head = New-Object System.Collections.Generic.List[byte]
@@ -619,9 +686,16 @@ function Handle-Request([System.Net.Sockets.TcpClient]$Client) {
         $lines = $headText -split "`r`n"
         $firstLine = $lines[0]
         $contentLength = 0
+        $reqHost = ''; $reqOrigin = ''; $reqSecFetchSite = ''; $reqContentType = ''
         foreach ($line in $lines) {
             if ($line -match '^\s*Content-Length\s*:\s*(\d+)') { $contentLength = [int]$Matches[1] }
+            elseif ($line -match '^\s*Host\s*:\s*(.+?)\s*$') { $reqHost = $Matches[1] }
+            elseif ($line -match '^\s*Origin\s*:\s*(.+?)\s*$') { $reqOrigin = $Matches[1] }
+            elseif ($line -match '^\s*Sec-Fetch-Site\s*:\s*(.+?)\s*$') { $reqSecFetchSite = $Matches[1] }
+            elseif ($line -match '^\s*Content-Type\s*:\s*(.+?)\s*$') { $reqContentType = $Matches[1] }
         }
+        # ограничение размера тела: настройки и обновления крошечные, 1 МБ с запасом
+        if ($contentLength -gt 1048576) { Send-Text $stream 'Payload Too Large' 'text/plain; charset=utf-8' 413; return }
         $bodyBytes = New-Object System.Collections.Generic.List[byte]
         for ($i = $headerEnd; $i -lt $allBytes.Length; $i++) { $bodyBytes.Add([byte]$allBytes[$i]) }
         while ($bodyBytes.Count -lt $contentLength) {
@@ -644,6 +718,22 @@ function Handle-Request([System.Net.Sockets.TcpClient]$Client) {
         $qIdx = $rawPath.IndexOf('?')
         if ($qIdx -ge 0) { $pathOnly = $rawPath.Substring(0, $qIdx); $query = $rawPath.Substring($qIdx + 1) }
         $pathOnly = [System.Uri]::UnescapeDataString($pathOnly)
+
+        # защита state-changing и запускающих ручек от cross-site (CSRF / DNS rebinding)
+        $isStateChange = $false
+        if ($method -eq 'POST' -and ($pathOnly -eq '/api/settings' -or $pathOnly -eq '/api/update')) { $isStateChange = $true }
+        if ($method -eq 'GET' -and ($pathOnly -eq '/exit' -or $pathOnly -eq '/api/check' -or $pathOnly -eq '/ensure')) { $isStateChange = $true }
+        if ($isStateChange -and -not (Test-SameOriginRequest -HostHeader $reqHost -Origin $reqOrigin -SecFetchSite $reqSecFetchSite -Port $activePort)) {
+            Send-Text $stream 'Forbidden' 'text/plain; charset=utf-8' 403
+            return
+        }
+        # POST-ручки настроек и обновления: только JSON
+        if ($method -eq 'POST' -and ($pathOnly -eq '/api/settings' -or $pathOnly -eq '/api/update')) {
+            if ($reqContentType -notmatch 'application/json') {
+                Send-Text $stream 'Expected Content-Type: application/json' 'text/plain; charset=utf-8' 415
+                return
+            }
+        }
 
         if ($method -eq 'GET' -and $pathOnly -eq '/settings') {
             Send-ServeFileOr404 $stream 'settings.html'; return
@@ -742,6 +832,7 @@ function Handle-Request([System.Net.Sockets.TcpClient]$Client) {
             return
         }
         if ($method -eq 'GET' -and $pathOnly -eq '/exit') {
+            Stop-ChildModules
             Send-Text $stream '<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>АНТИРИСК — остановка</title><style>body{font-family:Segoe UI,sans-serif;background:#0d2136;color:#e8eef5;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0}div{text-align:center}h1{font-size:28px;margin:0 0 8px}p{color:#9cc3ea}</style></head><body><div><h1>Работа остановлена</h1><p>Закройте эту вкладку.</p></div></body></html>' 'text/html; charset=utf-8'
             $script:Stop = $true
             return
