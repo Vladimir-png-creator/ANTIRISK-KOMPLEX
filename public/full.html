@@ -1,0 +1,496 @@
+﻿<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Полная проверка — АНТИРИСК</title>
+<link rel="icon" href="/favicon.png">
+<style>
+  :root { --bg1:#0d2136; --bg2:#132c45; --accent:#3a8dde; --accent2:#7FA8CC; --muted:#5b6b7d; --line:#d7e2ec; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:radial-gradient(1100px 700px at 50% -10%, #1d3a5c 0%, #132c45 45%, #0d2136 100%); color:#fff; font-family:'Segoe UI', system-ui, sans-serif; display:flex; flex-direction:column; }
+  header.bar { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:12px 22px; background:rgba(13,33,54,.55); border-bottom:1px solid rgba(127,168,204,.25); backdrop-filter:blur(6px); }
+  header.bar a { color:#9cc3ea; text-decoration:none; font-size:13px; letter-spacing:.4px; }
+  header.bar a:hover { color:#fff; }
+  header.bar .ttl { font-size:11px; letter-spacing:2px; color:#b9c9d9; text-transform:uppercase; }
+  main { max-width:820px; width:100%; margin:0 auto; padding:26px 22px 40px; flex:1; }
+  h1 { font-size:30px; margin:0 0 4px; font-weight:800; letter-spacing:.5px; }
+  .hint { color:#a9bccc; font-size:14px; margin:0 0 22px; line-height:1.55; }
+  .card { background:#fff; border-radius:16px; padding:22px 22px 20px; box-shadow:0 12px 34px rgba(0,0,0,.4); color:#22303e; }
+  label.field { display:block; font-size:12px; letter-spacing:.6px; text-transform:uppercase; color:#41556b; margin:0 0 6px; font-weight:700; }
+  input.txt { width:100%; padding:12px 13px; border:1px solid #cfdbe6; border-radius:10px; font-size:17px; }
+  input.txt:focus { outline:2px solid #9cc3ea; outline-offset:1px; border-color:#3a8dde; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .typ { display:flex; gap:10px; align-items:center; margin:12px 0 4px; font-size:14px; color:#41556b; }
+  .typ strong { color:#1d2b3a; }
+  .checks-ok { color:#1e7a34; } .checks-bad { color:#b3261e; }
+  .err { color:#b3261e; font-size:13px; min-height:18px; margin:8px 0 0; }
+  .drop { border:2px dashed #b3c4d6; border-radius:12px; background:#eaf2f9; color:#41556b; padding:26px 16px; text-align:center; font-size:14px; cursor:pointer; transition:.15s ease; }
+  .drop:hover { border-color:#3a8dde; background:#e0ecf8; }
+  .drop.dragover { border-color:#3a8dde; background:#d2e4f6; }
+  .drop .fname { color:#1d2b3a; font-weight:700; margin-top:8px; word-break:break-all; }
+  .btn-row { display:flex; gap:10px; margin-top:20px; flex-wrap:wrap; }
+  .btn { flex:1; min-width:180px; padding:13px 16px; border-radius:11px; border:0; font-size:16px; font-weight:700; cursor:pointer; }
+  .btn-primary { background:#3a8dde; color:#fff; box-shadow:0 8px 20px rgba(58,141,222,.4); }
+  .btn-primary:hover { background:#2f77c6; }
+  .btn-ghost { background:#eef3f9; color:#22303e; border:1px solid #cfdbe6; }
+  .btn-ghost:hover { background:#dfe9f4; }
+  .note { font-size:12px; color:#6b7d8f; margin-top:14px; line-height:1.55; }
+  .step-note { font-size:11px; letter-spacing:.6px; text-transform:uppercase; color:#41556b; font-weight:700; margin:18px 0 8px; }
+  .finds { margin:4px 0 0; padding-left:20px; color:#41556b; line-height:1.5; }
+  .finds li { margin:7px 0; }
+  .birth-row { display:flex; gap:8px; margin:8px 0 4px; align-items:center; flex-wrap:wrap; }
+  .birth-input { flex:1; min-width:110px; padding:7px 10px; border:1px solid #cfdbe6; border-radius:8px; font-size:14px; color:#22303e; }
+  .birth-input:focus { outline:2px solid #9cc3ea; outline-offset:1px; border-color:#3a8dde; }
+  .birth-go, .birth-skip { padding:7px 12px; border-radius:8px; border:1px solid #cfdbe6; background:#fff; font-size:13px; font-weight:600; cursor:pointer; color:#22303e; white-space:nowrap; }
+  .birth-go { background:#3a8dde; border-color:#3a8dde; color:#fff; }
+  .birth-go:hover { background:#2f77c6; }
+  .birth-skip:hover { background:#eef3f9; }
+  .birth-go:disabled, .birth-skip:disabled, .birth-input:disabled { opacity:.55; cursor:default; }
+  .birth-err { color:#b3261e; font-size:12px; min-height:16px; margin-top:2px; }
+  .tag-ok { display:inline-block; padding:2px 8px; border-radius:999px; background:#d8edda; color:#1e7a34; font-size:10px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; margin-left:6px; }
+  .tag-note { display:inline-block; padding:2px 8px; border-radius:999px; background:#e3ecf7; color:#2a5f8f; font-size:10px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; margin-left:6px; }
+  .inn-row { display:flex; gap:8px; margin:6px 0 2px; align-items:center; flex-wrap:wrap; }
+  .inn-input { flex:1; min-width:150px; padding:7px 10px; border:1px solid #cfdbe6; border-radius:8px; font-size:13px; color:#22303e; }
+  .inn-input:focus { outline:2px solid #9cc3ea; outline-offset:1px; border-color:#3a8dde; }
+  .inn-search-row { display:flex; gap:8px; align-items:center; margin:6px 0 4px; flex-wrap:wrap; }
+  .inn-search-row input { flex:1; min-width:180px; padding:10px 12px; border:1px solid #cfdbe6; border-radius:10px; font-size:16px; }
+  .inn-search-row input:focus { outline:2px solid #9cc3ea; outline-offset:1px; border-color:#3a8dde; }
+  .dyn-fio { width:100%; font-size:14px; font-weight:600; color:#22303e; border:1px solid #cfdbe6; border-radius:8px; padding:6px 9px; }
+  .dyn-fio:focus { outline:2px solid #9cc3ea; outline-offset:1px; border-color:#3a8dde; }
+  .steps { display:grid; grid-template-columns:repeat(2, 1fr); gap:10px; }
+  .step { background:#f2f6fb; border:1px solid #dbe4ee; border-radius:11px; padding:12px 13px; }
+  .step .n { font-size:11px; color:#41556b; font-weight:700; letter-spacing:.6px; text-transform:uppercase; }
+  .step .t { font-weight:700; font-size:14px; margin-top:4px; line-height:1.4; }
+  .step .s { margin-top:6px; font-size:12px; color:#6b7d8f; }
+  .step.pending { opacity:.65; }
+  .step.done { border-color:#9fd4ad; background:#eef9ef; }
+  .step.done .s { color:#1e7a34; }
+  .step.blocked { border-color:#f0c9c7; background:#fdf0ef; }
+  .step.blocked .s { color:#b3261e; }
+  .tag-dev { display:inline-block; padding:3px 8px; border-radius:999px; background:#f6e8c9; color:#8a5d13; font-size:10px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; margin-left:6px; }
+  .bank-panel { margin-top:10px; border:1px solid #dbe4ee; border-radius:12px; background:#fff; overflow:hidden; min-height:380px; }
+  .bank-panel .bank-loading, .bank-panel .bank-err { padding:22px; color:#6b7d8f; font-size:13px; line-height:1.5; text-align:center; }
+  .bank-panel .bank-err a { color:#2a5f8f; }
+  .bank-panel iframe { display:block; width:100%; height:560px; border:0; background:#0d2136; }
+  .summary { display:flex; gap:12px; align-items:center; background:#101b28; color:#fff; border-radius:12px; padding:13px 16px; margin:10px 0; }
+  .summary .v { font-size:15px; font-weight:700; }
+  .summary .cap { color:#b9c9d9; font-size:12px; }
+  .back-link { display:inline-block; margin-top:14px; font-size:13px; color:#9cc3ea; text-decoration:none; }
+  .back-link:hover { color:#fff; }
+  @media(max-width:680px){ .row2, .steps { grid-template-columns:1fr } .btn { min-width:100% } }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <a href="/">← К стартовой</a>
+  <div class="ttl">АНТИРИСК · ПОЛНАЯ ПРОВЕРКА · <strong id="proto">ПРОТОТИП</strong></div>
+  <a href="/module?mod=legal">Отдельная проверка →</a>
+</header>
+
+<main>
+  <h1>Полная проверка контрагента</h1>
+  <p class="hint">Вводим данные один раз — программа автоматически проверит юридическое лицо / ИП, персоналии, банковскую выписку и топ-10 контрагентов, а в конце соберёт один общий отчёт.</p>
+
+  <div class="card">
+    <div class="step-note">Шаг 1 из 3 · Кто проверяем</div>
+    <label class="field" for="inn">ИНН организации (10 цифр) или ИП (12 цифр)</label>
+    <input id="inn" class="txt" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Например: 0000000000">
+    <p class="err" id="err"></p>
+    <div class="typ">Тип: <strong id="typ">—</strong> <span id="sum-note" class="checks-ok"></span></div>
+
+    <div class="step-note">Шаг 2 из 3 · Банковская выписка</div>
+    <div class="drop" id="drop" role="button" tabindex="0" aria-label="Загрузить выписку">
+      <div>Перетащите сюда файл выписки (PDF/TXT) или нажмите, чтобы выбрать</div>
+      <div class="fname" id="fname"></div>
+    </div>
+    <input id="file" type="file" accept=".pdf,.txt,.csv" hidden>
+    <div class="note">Выписка в прототипе только принимается и показывается внизу формы; парсинг и анализ этапом интеграции подключатся к этому месту.</div>
+
+    <div class="btn-row">
+      <button class="btn btn-primary" id="go" disabled>Начать проверку →</button>
+      <a class="btn btn-ghost" href="/" style="text-decoration:none;display:flex;align-items:center;justify-content:center">Отмена</a>
+    </div>
+    <div class="note">Что программа сделает автоматически (этап интеграции): запрос ЕГРЮЛ по ИНН → выгрузка ЕИО и учредителей ≥ 10% → по запросу паспортные даты (ФССП/арбитраж) → анализ выписки → сверка владельца → экспресс-проверка топ-10 контрагентов → сводный отчёт.</div>
+  </div>
+
+  <div id="run" style="display:none"></div>
+</main>
+
+<footer class="bar" style="border-top:1px solid rgba(127,168,204,.2); border-bottom:0">
+  <span style="font-size:12px;color:#7e92aa">АНТИРИСК · прототип полной проверки · локально, данные никуда не отправляются</span>
+</footer>
+
+<script>
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+const innEl = document.getElementById('inn');
+const errEl = document.getElementById('err');
+const typEl = document.getElementById('typ');
+const sumEl = document.getElementById('sum-note');
+const goBtn = document.getElementById('go');
+const drop = document.getElementById('drop');
+const fileInput = document.getElementById('file');
+const fname = document.getElementById('fname');
+const run = document.getElementById('run');
+
+let fileName = '';
+
+function checksum(inn) {
+  if (!/^\d{10}$/.test(inn) && !/^\d{12}$/.test(inn)) return null;
+  const d = inn.split('').map(Number);
+  if (inn.length === 10) {
+    const w = [2,4,10,3,5,9,4,6,8];
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += d[i] * w[i];
+    return ((sum % 11) % 10) === d[9];
+  }
+  const w1 = [7,2,4,10,3,5,9,4,6,8];
+  const w2 = [3,7,2,4,10,3,5,9,4,6,8];
+  let s1 = 0, s2 = 0;
+  for (let i = 0; i < 10; i++) s1 += d[i] * w1[i];
+  for (let i = 0; i < 11; i++) s2 += d[i] * w2[i];
+  return (((s1 % 11) % 10) === d[10]) && (((s2 % 11) % 10) === d[11]);
+}
+
+function validate(raw) {
+  const inn = (raw || '').replace(/[\s-]/g, '');
+  errEl.textContent = '';
+  if (!inn) {
+    typEl.textContent = '—'; sumEl.textContent = ''; goBtn.disabled = true; return null;
+  }
+  if (!/^\d+$/.test(inn)) {
+    errEl.textContent = 'Только цифры и пробелы/дефисы';
+    typEl.textContent = '—'; sumEl.textContent = ''; goBtn.disabled = true; return null;
+  }
+  if (inn.length !== 10 && inn.length !== 12) {
+    errEl.textContent = 'ИНН — 10 цифр (юрлицо) или 12 цифр (ИП/физлицо)';
+    typEl.textContent = '—'; sumEl.textContent = ''; goBtn.disabled = true; return null;
+  }
+  const chk = checksum(inn);
+  const type = inn.length === 10 ? 'Юридическое лицо' : 'ИП или физлицо';
+  if (chk === true) {
+    typEl.textContent = type; sumEl.textContent = '· контрольная сумма верна'; sumEl.className = 'checks-ok';
+    goBtn.disabled = false;
+  } else {
+    typEl.textContent = type; sumEl.textContent = '· не проходит контрольную сумму — проверьте номер'; sumEl.className = 'checks-bad';
+    errEl.textContent = 'ИНН с опечаткой — программа всё равно сможет искать, но надёжнее сверить номер.';
+    goBtn.disabled = false;
+  }
+  errEl.textContent = chk === true ? '' : 'ИНН не проходит контрольную сумму — появится предупреждение в отчёте.';
+  return inn;
+}
+
+function setFile(f) {
+  if (!f) return;
+  fileName = f.name;
+  fname.textContent = `${f.name} (${(f.size / 1024).toFixed(0)} КБ)`;
+}
+
+input_file = fileInput;
+drop.addEventListener('click', () => fileInput.click());
+drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fileInput.click(); });
+fileInput.addEventListener('change', () => setFile(fileInput.files[0]));
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('dragover'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
+drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('dragover'); if (e.dataTransfer && e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); });
+
+nn = innEl;
+innEl.addEventListener('input', () => validate(innEl.value));
+
+function extractPeople(r) {
+  const list = [];
+  const seen = new Set();
+  const add = (fio, role) => {
+    if (!fio) return;
+    const key = String(fio).trim().toUpperCase().replace(/\s+/g, ' ');
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push({ fio: String(fio).trim(), role: role || '' });
+  };
+  const subject = (r && r.Subject) || {};
+  add(subject.HeadName, 'руководитель');
+  const d = (r && r.Disqualified && r.Disqualified.Names) || [];
+  if (Array.isArray(d)) d.forEach(n => { if (n && n.Fio) add(n.Fio, n.Role || ''); });
+  return list;
+}
+
+function wireBirthRow(row, fio, idx) {
+  const card = row.closest('.step');
+  const fioInput = card ? card.querySelector('.dyn-fio') : null;
+  const innInput = card ? card.querySelector('.inn-input') : null;
+  const input = row.querySelector('.birth-input');
+  const goBtn = row.querySelector('.birth-go');
+  const skipBtn = row.querySelector('.birth-skip');
+  const errEl = row.parentElement.querySelector('.birth-err');
+  const clearError = () => { if (errEl) errEl.textContent = ''; };
+  const showError = (msg) => { if (errEl) errEl.textContent = msg; };
+  const getFio = () => (fioInput ? fioInput.value.trim() : (fio || '').trim());
+  const getInn = () => {
+    if (!innInput) return '';
+    return innInput.value.trim().replace(/[^\d]/g, '');
+  };
+  const validateAndRun = () => {
+    const fi = getFio();
+    if (!fi || fi.split(/\s+/).filter(Boolean).length < 2) { showError('Укажите фамилию и имя'); input.focus(); return; }
+    const inn = getInn();
+    if (inn && !/^\d{10}$|^\d{12}$/.test(inn)) { showError('ИНН — 10 или 12 цифр'); if (innInput) innInput.focus(); return; }
+    const val = (input.value || '').trim();
+    if (!val) { showError('Введите дату рождения (дд.мм.гггг)'); input.focus(); return; }
+    const m = val.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+    if (!m) { showError('Неверный формат — ожидается дд.мм.гггг'); input.focus(); return; }
+    const dd = parseInt(m[1], 10), mm = parseInt(m[2], 10), yyyy = parseInt(m[3], 10);
+    const d = new Date(yyyy, mm - 1, dd);
+    const now = new Date();
+    if (d.getFullYear() !== yyyy || d.getMonth() !== mm - 1 || d.getDate() !== dd || yyyy < 1900 || yyyy > now.getFullYear() || d > now) {
+      showError('Такой даты не существует'); input.focus(); return;
+    }
+    clearError();
+    runPersonCheck(fi, val, idx, inn);
+  };
+  goBtn.addEventListener('click', validateAndRun);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') validateAndRun(); });
+  skipBtn.addEventListener('click', () => {
+    const fi = getFio();
+    const inn = getInn();
+    if (inn && !/^\d{10}$|^\d{12}$/.test(inn)) { showError('ИНН — 10 или 12 цифр'); if (innInput) innInput.focus(); return; }
+    if (!fi || fi.split(/\s+/).filter(Boolean).length < 2) { showError('Укажите фамилию и имя'); if (fioInput) fioInput.focus(); return; }
+    clearError();
+    runPersonCheck(fi, '', idx, inn);
+  });
+}
+
+function runPersonCheck(fio, birth, idx, inn) {
+  const el = document.getElementById('person-' + idx);
+  if (!el) return;
+  const sEl = el.querySelector('.s');
+  const row = el.querySelector('.birth-row');
+  const inp = row ? row.querySelector('.birth-input') : null;
+  const go = row ? row.querySelector('.birth-go') : null;
+  const sk = row ? row.querySelector('.birth-skip') : null;
+  if (sEl) sEl.textContent = 'проверяю…';
+  el.classList.add('pending');
+  if (inp) inp.disabled = true;
+  if (go) go.disabled = true;
+  if (sk) sk.disabled = true;
+  let url = '/api/check?mod=person&fio=' + encodeURIComponent(fio);
+  if (birth) url += '&birth=' + encodeURIComponent(birth);
+  if (inn) url += '&inn=' + encodeURIComponent(inn);
+  fetch(url)
+    .then(r2 => r2.json())
+    .then(pd => {
+      const el2 = document.getElementById('person-' + idx);
+      if (!el2) return;
+      el2.classList.remove('pending');
+      const row2 = el2.querySelector('.birth-row');
+      const inp2 = row2 ? row2.querySelector('.birth-input') : null;
+      const go2 = row2 ? row2.querySelector('.birth-go') : null;
+      const sk2 = row2 ? row2.querySelector('.birth-skip') : null;
+      if (inp2) { inp2.disabled = false; inp2.value = birth || inp2.value; inp2.focus(); }
+      if (go2) go2.disabled = false;
+      if (sk2) sk2.disabled = false;
+      const sEl2 = el2.querySelector('.s');
+      if (pd && pd.ok && pd.result) {
+        const pr = pd.result;
+        const statusTxt = pr.resolved ? (pr.resolved.status || '') : '';
+        const modeTxt = pr.mode_text || '';
+        if (sEl2) sEl2.textContent = 'риск: ' + (pr.risk || '—') + ' · score: ' + (pr.score !== undefined && pr.score !== null ? pr.score : '—') + ' · ' + (pr.elapsed !== undefined && pr.elapsed !== null ? pr.elapsed + ' с' : '—') + (statusTxt ? ' · ' + statusTxt : '') + (modeTxt ? ' · режим: ' + modeTxt : '');
+      } else {
+        if (sEl2) sEl2.textContent = 'ошибка: ' + ((pd && pd.error) ? pd.error : '—');
+      }
+    })
+    .catch(() => {
+      const el3 = document.getElementById('person-' + idx);
+      if (el3) {
+        el3.classList.remove('pending');
+        const row3 = el3.querySelector('.birth-row');
+        const inp3 = row3 ? row3.querySelector('.birth-input') : null;
+        const go3 = row3 ? row3.querySelector('.birth-go') : null;
+        const sk3 = row3 ? row3.querySelector('.birth-skip') : null;
+        if (inp3) inp3.disabled = false;
+        if (go3) go3.disabled = false;
+        if (sk3) sk3.disabled = false;
+        const sEl3 = el3.querySelector('.s');
+        if (sEl3) sEl3.textContent = 'Ошибка вызова';
+      }
+    });
+}
+
+let __dynamicPersonSeq = 0;
+function addResolvedPersonCard(fio, note, inn, list) {
+  const idx = 'dyn' + (++__dynamicPersonSeq);
+  const div = document.createElement('div');
+  div.className = 'step';
+  div.id = 'person-' + idx;
+  div.innerHTML =
+    '<div class="n">◆</div>'
+    + '<div class="t"><input type="text" class="dyn-fio" value="' + esc(fio) + '" aria-label="ФИО">' + (note ? ' <span class="tag-note">' + esc(note) + '</span>' : '') + '</div>'
+    + '<div class="birth-row"><input type="text" class="birth-input" placeholder="дд.мм.гггг" autocomplete="off" aria-label="Дата рождения"><button type="button" class="birth-go">Проверить</button><button type="button" class="birth-skip">Без даты</button></div>'
+    + '<div class="inn-row"><input type="text" class="inn-input" placeholder="ИНН (необязательно, 10 или 12 цифр)" autocomplete="off" aria-label="ИНН" inputmode="numeric" value="' + esc(inn || '') + '"></div>'
+    + '<div class="birth-err" role="alert"></div>'
+    + '<div class="s">введите дату рождения</div>';
+  list.appendChild(div);
+  const row = div.querySelector('.birth-row');
+  wireBirthRow(row, fio, idx);
+  const b = div.querySelector('.birth-input');
+  if (b) b.focus();
+}
+
+function runInnLookup(input, go, status, list) {
+  const inn = input.value.trim().replace(/[^\d]/g, '');
+  status.textContent = '';
+  if (!/^\d{10}$|^\d{12}$/.test(inn)) { status.textContent = 'Введите 10 или 12-значный ИНН'; input.focus(); return; }
+  go.disabled = true;
+  status.textContent = 'Ищу…';
+  fetch('/api/check?mod=person&inn=' + encodeURIComponent(inn))
+    .then(r => r.json())
+    .then(pd => {
+      go.disabled = false;
+      if (!pd || !pd.ok) { status.textContent = 'Ошибка: ' + ((pd && pd.error) ? pd.error : '—'); return; }
+      const pr = pd.result || {};
+      const note = pr.fio_auto ? 'определено автоматически' : '';
+      const fio = (pr.resolved && pr.resolved.fio && String(pr.resolved.fio).trim())
+        || (pr.person ? [pr.person.last_name, pr.person.first_name, pr.person.middle_name].filter(Boolean).join(' ').trim() : '')
+        || '';
+      if (!fio) { status.textContent = 'ФИО по ИНН не удалось определить (ЕГРЮЛ и ЧЕКО не вернули запись). Проверьте ИНН.'; return; }
+      status.textContent = '';
+      addResolvedPersonCard(fio, note, inn, list);
+      input.value = '';
+      input.placeholder = 'Найдите другого человека — введите ИНН';
+    })
+    .catch(() => {
+      go.disabled = false;
+      status.textContent = 'Ошибка вызова';
+    });
+}
+
+goBtn.addEventListener('click', async () => {
+  const inn = validate(innEl.value);
+  if (!inn) return;
+  goBtn.disabled = true;
+  goBtn.textContent = 'Проверяю…';
+  run.innerHTML = '<div class="card" style="margin-top:24px"><div class="step-note">Шаг 1 · юридическая проверка</div><p class="note">Вызываю /api/check?mod=legal для ИНН ' + esc(inn) + '…</p></div>';
+  try {
+    const res = await fetch('/api/check?mod=legal&inn=' + encodeURIComponent(inn));
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok || !data || !data.ok) {
+      const err = (data && data.error) || ('HTTP ' + res.status);
+      run.innerHTML = '<div class="card" style="margin-top:24px"><div class="step-note">Ошибка проверки</div><p class="note">Модуль ответил с ошибкой: ' + esc(err) + '</p><a href="/" class="back-link">← Вернуться на стартовую</a></div>';
+      return;
+    }
+    const r = data.result || {};
+    const risk = r.Risk || {};
+    const subject = r.Subject || {};
+    const findings = Array.isArray(risk.Findings) ? risk.Findings : [];
+    const summary = (typeof r.Summary === 'string') ? r.Summary : (r.Summary && r.Summary.text) || '';
+    const fileCap = fileName ? ('Выписка: ' + fileName) : 'Выписка не загружена';
+    const unavailable = Array.isArray(risk.Unavailable) ? risk.Unavailable.join(', ') : '';
+    const findingsHtml = findings.length
+      ? findings.map(f => '<li><strong>' + esc(f.Title || f.Code || '') + '</strong>' + (f.Detail ? ' — ' + esc(f.Detail) : '') + (f.Points ? ' <span style="color:#41556b">(+' + esc(String(f.Points)) + ')</span>' : '') + '</li>').join('')
+      : '<li>Рисков не найдено</li>';
+    const people = extractPeople(r);
+    const peoplePending = people.map((p, i) =>
+      '<div class="step" id="person-' + i + '"><div class="n">' + (i + 1) + '</div><div class="t">' + esc(p.fio) + (p.role ? ' <span class="tag-dev">' + esc(p.role) + '</span>' : '') + '</div>'
+      + '<div class="birth-row"><input type="text" class="birth-input" placeholder="дд.мм.гггг" autocomplete="off" aria-label="Дата рождения (дд.мм.гггг)"><button type="button" class="birth-go">Проверить</button><button type="button" class="birth-skip">Без даты</button></div>'
+      + '<div class="inn-row"><input type="text" class="inn-input" placeholder="ИНН (необязательно, 10 или 12 цифр)" autocomplete="off" aria-label="ИНН" inputmode="numeric"></div>'
+      + '<div class="birth-err" role="alert"></div>'
+      + '<div class="s">введите дату рождения</div></div>'
+    ).join('');
+    const peopleSection = people.length
+      ? '<div class="steps" id="people-list">' + peoplePending + '</div>'
+      : '<p class="note">Имена руководителя и учредителей не найдены в отчёте.</p>';
+    run.innerHTML = `
+      <div class="card" style="margin-top:24px">
+        <div class="step-note">Шаг 1 · результат юридической проверки</div>
+        <div class="summary">
+          <div><div class="v">${esc(subject.ShortName || subject.Name || '—')}</div><div class="cap">ИНН ${esc(subject.Inn || inn)} · ${esc(subject.Status || '')}</div></div>
+        </div>
+        <div class="summary" style="margin-top:10px">
+          <div><div class="v">${esc(risk.LevelText || '—')}</div><div class="cap">риск</div></div>
+          <div><div class="v">${risk.Score !== undefined && risk.Score !== null ? esc(String(risk.Score)) : '—'}</div><div class="cap">score</div></div>
+          <div><div class="v">${data.elapsed_sec !== undefined && data.elapsed_sec !== null ? esc(String(data.elapsed_sec)) + ' с' : '—'}</div><div class="cap">время</div></div>
+        </div>
+        ${summary ? '<p class="note" style="margin-top:12px">' + esc(summary) + '</p>' : ''}
+        <div class="step-note">Выявленные риски</div>
+        <ul class="finds">${findingsHtml}</ul>
+        ${unavailable ? '<p class="note">Недоступные источники: ' + esc(unavailable) + '</p>' : ''}
+        <div class="step-note">Персоналии (руководитель и учредители) <span class="tag-ok">ФИО + дата — рекомендован</span></div>
+        ${peopleSection}
+        <div class="step-note" style="margin-top:18px">Искать физлицо по ИНН</div>
+        <div class="inn-search-row">
+          <input type="text" id="inn-search-input" placeholder="ИНН (10 или 12 цифр)" autocomplete="off" inputmode="numeric" aria-label="ИНН физлица">
+          <button type="button" id="inn-search-go" class="birth-go">Найти</button>
+        </div>
+        <div id="inn-search-status" class="birth-err" role="alert"></div>
+        <div class="step-note" style="margin-top:18px">Шаг 3 · Анализ банковской выписки</div>
+        <p class="note" style="margin:0 0 10px">${fileName ? 'Выбран файл: ' + esc(fileName) + ' — фактическая загрузка и анализ выполняются в банковском модуле ниже.' : 'Загрузите выписку в банковском модуле — там же произойдёт разбор и анализ.'}</p>
+        <div class="bank-panel" id="bank-panel" data-bankfile="${fileName ? esc(fileName) : ''}">
+          <div class="bank-loading">Запускаем банковский модуль…</div>
+        </div>
+        <p class="note" style="margin-top:8px">${esc(fileCap)}</p>
+        <a href="/" class="back-link">← Вернуться на стартовую</a>
+      </div>`;
+    // запуск банковского модуля (шаблон wizard → /ensure → iframe)
+    const bankPanel = document.getElementById('bank-panel');
+    if (bankPanel) {
+      fetch('/ensure?mod=bank')
+        .then(r => r.json())
+        .then(d => {
+          if (d && d.ok && d.url) {
+            bankPanel.innerHTML = '<iframe title="Банковский модуль" src="' + esc(d.url) + '" loading="lazy"></iframe>';
+          } else {
+            const detail = (d && d.detail) || '—';
+            bankPanel.innerHTML = '<div class="bank-err">Не удалось запустить банковский модуль: ' + esc(detail) + '<div style="margin-top:10px"><a class="back-link" href="/module?mod=bank">Открыть банковскую проверку →</a></div></div>';
+          }
+        })
+        .catch(() => {
+          bankPanel.innerHTML = '<div class="bank-err">Хаб недоступен — <a class="back-link" href="/module?mod=bank">открыть банковскую проверку</a></div>';
+        });
+    }
+    // мастер спрашивает у пользователя дату рождения; проверка запускается после ввода
+    people.forEach((p, i) => {
+      const el = document.getElementById('person-' + i);
+      if (!el) return;
+      const row = el.querySelector('.birth-row');
+      if (!row) return;
+      wireBirthRow(row, p.fio, i);
+    });
+    // поиск физических лиц по ИНН — создать карточку с авто-идентифицированным ФИО
+    const innSearchInput = document.getElementById('inn-search-input');
+    const innSearchGo = document.getElementById('inn-search-go');
+    const innSearchStatus = document.getElementById('inn-search-status');
+    const ensurePeopleList = () => {
+      let list = document.getElementById('people-list');
+      if (!list) {
+        list = document.createElement('div');
+        list.className = 'steps';
+        list.id = 'people-list';
+        const anchor = innSearchStatus.nextElementSibling;
+        innSearchStatus.parentElement.insertBefore(list, anchor);
+      }
+      return list;
+    };
+    if (innSearchInput && innSearchGo && innSearchStatus) {
+      const runLookup = () => runInnLookup(innSearchInput, innSearchGo, innSearchStatus, ensurePeopleList());
+      innSearchGo.addEventListener('click', runLookup);
+      innSearchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runLookup(); });
+    }
+  } catch (e) {
+    run.innerHTML = '<div class="card" style="margin-top:24px"><div class="step-note">Ошибка</div><p class="note">Не удалось вызвать /api/check: ' + esc(e && e.message ? e.message : String(e)) + '</p><a href="/" class="back-link">← Вернуться на стартовую</a></div>';
+  } finally {
+    goBtn.disabled = false;
+    goBtn.textContent = 'Начать проверку';
+  }
+  run.scrollIntoView({ behavior:'smooth', block:'start' });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+# Секреты — никогда не коммитим
+modules/person/fedresurs_config.json
+modules/legal/checko.conf
+modules/legal/bank_checkup.conf
+
+# Отчёты и данные субъектов — реальные результаты и выписки
+out/
+modules/legal/out/
+
+# Кеш с личными данными
+modules/person/fssp_cache.json
+
+# Сессионные снапшоты (локальные заметки, содержат данные сессий)
+session-snapshot-*.md
+
+# Логи запуска
+hub-start.log
+hub-start.log.err
+
+# Кэш / мусор
+node_modules/
+*.log
+.DS_Store
