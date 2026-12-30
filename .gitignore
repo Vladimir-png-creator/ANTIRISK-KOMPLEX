@@ -1,33 +1,16 @@
-﻿# Секреты — никогда не коммитим
-modules/person/fedresurs_config.json
-modules/legal/checko.conf
-modules/legal/bank_checkup.conf
+# Секреты и локальные ключи (заполняются в настройках, в репозиторий не попадают)
+data/settings.json
 
-# Отчёты и данные субъектов — реальные результаты и выписки
-out/
-modules/legal/out/
+# Рабочие данные и кеш (создаются при работе)
+data/checks.json
+data/cache.json
 
-# Кеш с личными данными
-modules/person/fssp_cache.json
+# Логи сервера
+logs/*
+!logs/.gitkeep
 
-# Сессионные снапшоты (локальные заметки, содержат данные сессий)
-session-snapshot-*.md
-
-# Логи запуска
-hub-start.log
-hub-start.log.err
-
-# Кэш / мусор
-node_modules/
-*.log
-.DS_Store
-
-# Резервные копии обновления
-_backup-*/
-
-# Отладочные файлы ФССП
-fssp_debug/
-# Резервные копии файлов
-*.bak
-# Резервные копии обновления
-backup/
+# Сгенерированные отчёты (кроме протокола тестов)
+reports/*.html
+reports/*.pdf
+reports/*.json
+!reports/protocol.json

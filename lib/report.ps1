@@ -1,0 +1,290 @@
+﻿# -*- coding: utf-8 -*-
+# Отчёт: HTML по 11 блокам, JSON, печать в PDF.
+
+function Get-HtmlEncoded {
+    param([string]$Text)
+    if ($null -eq $Text) { return '' }
+    return $Text.Replace('&','&amp;').Replace('<','&lt;').Replace('>','&gt;').Replace('"','&quot;')
+}
+
+function Format-Money {
+    param($Value)
+    $v = [double]$Value
+    return ($v.ToString('N2', [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU'))) + ' ₽'
+}
+
+function Format-MoneyShort {
+    param($Value)
+    $v = [double]$Value
+    if ([math]::Abs($v) -ge 1000000000) { return ([math]::Round($v/1000000000, 2).ToString() + ' млрд ₽') }
+    if ([math]::Abs($v) -ge 1000000) { return ([math]::Round($v/1000000, 2).ToString() + ' млн ₽') }
+    if ([math]::Abs($v) -ge 1000) { return ([math]::Round($v/1000, 1).ToString() + ' тыс. ₽') }
+    return ($v.ToString('N0', [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' ₽')
+}
+
+function Build-ReportHtml {
+    param($Verdict, $Check = $null)
+
+    # Нормализация коллекций: после JSON одиночный элемент — не массив.
+    $Verdict.persons = ConvertTo-List $Verdict.persons
+    $Verdict.fired = ConvertTo-List $Verdict.fired
+    $Verdict.clean = ConvertTo-List $Verdict.clean
+    $Verdict.notChecked = ConvertTo-List $Verdict.notChecked
+    $Verdict.notApplicable = ConvertTo-List $Verdict.notApplicable
+    $Verdict.advice = ConvertTo-List $Verdict.advice
+    $Verdict.stopFactors = ConvertTo-List $Verdict.stopFactors
+
+    $zone = [string]$Verdict.zone
+    $zoneColor = Format-ZoneColor $zone
+    $zoneName = Format-ZoneName $zone
+    $subject = $Verdict.subject
+
+    $scoreText = '—'
+    if ($null -ne $Verdict.score) { $scoreText = [string]$Verdict.score }
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">')
+    [void]$sb.AppendLine('<title>АнтиРиск — отчёт о проверке</title>')
+    [void]$sb.AppendLine(@'
+<style>
+  @page { size: A4; margin: 14mm 12mm; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; color: #1f2933; line-height: 1.45; margin: 0; }
+  h1 { font-size: 20pt; color: #1B3A5C; margin: 0 0 4px 0; }
+  h2 { font-size: 13pt; color: #1B3A5C; margin: 22px 0 8px 0; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
+  h3 { font-size: 11pt; color: #1B3A5C; margin: 14px 0 6px 0; }
+  .brand { color: #F56920; font-size: 10pt; font-weight: bold; letter-spacing: 1px; }
+  .muted { color: #6b7a8f; font-size: 9pt; }
+  .head { border: 1px solid #cbd5e1; padding: 12px 14px; margin: 10px 0 4px 0; }
+  .scorebox { display: flex; align-items: center; gap: 18px; margin: 14px 0; }
+  .badge { display: inline-block; padding: 6px 14px; border-radius: 4px; color: #fff; font-weight: bold; font-size: 13pt; }
+  .score { font-size: 30pt; font-weight: bold; color: #1B3A5C; }
+  table { border-collapse: collapse; width: 100%; font-size: 9pt; margin: 6px 0 10px 0; }
+  th { background: #1B3A5C; color: #fff; text-align: left; padding: 5px 7px; font-weight: bold; }
+  td { border: 1px solid #d6dee6; padding: 5px 7px; vertical-align: top; }
+  tr:nth-child(even) td { background: #f3f7fb; }
+  .kv td:first-child { width: 32%; color: #52606d; }
+  .fired { border-left: 3px solid #B5541F; }
+  .clean { border-left: 3px solid #2E7D32; }
+  .note { background: #FDF0E7; border-left: 3px solid #F56920; padding: 8px 12px; margin: 8px 0; font-size: 9.5pt; }
+  .advice { border: 1px solid #cbd5e1; padding: 8px 12px; margin: 6px 0; }
+  .advice .t { font-weight: bold; color: #1B3A5C; }
+  .small { font-size: 8.5pt; color: #6b7a8f; }
+  ul { margin: 4px 0 8px 0; padding-left: 18px; }
+  li { margin-bottom: 3px; }
+  .footer { margin-top: 26px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 8pt; color: #6b7a8f; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .card { border: 1px solid #d6dee6; padding: 8px 10px; }
+  .card .n { font-size: 15pt; font-weight: bold; color: #1B3A5C; }
+  .card .l { font-size: 8pt; color: #6b7a8f; }
+</style></head><body>
+'@)
+
+    # ---------- 1. Шапка ----------
+    [void]$sb.AppendLine('<div class="brand">АНТИРИСК</div>')
+    [void]$sb.AppendLine('<h1>Отчёт о проверке контрагента</h1>')
+    [void]$sb.AppendLine('<div class="head">')
+    [void]$sb.AppendLine('<div class="kv" style="font-size:10pt">')
+    [void]$sb.AppendLine(('<b>Отчёт №</b> {0} &nbsp;·&nbsp; <b>Дата проверки:</b> {1} &nbsp;·&nbsp; <b>Версия методики:</b> {2}' -f (Get-HtmlEncoded $Verdict.verdictId), (Format-DateRu $Verdict.checkedAt), (Get-HtmlEncoded $Verdict.methodVersion)))
+    [void]$sb.AppendLine('</div></div>')
+
+    # ---------- 2. Решение ----------
+    [void]$sb.AppendLine('<div class="scorebox">')
+    if ($zone -eq 'stop') {
+        [void]$sb.AppendLine(('<span class="badge" style="background:{0}">СТОП</span>' -f $zoneColor))
+        [void]$sb.AppendLine('<div><div style="font-size:13pt;font-weight:bold;color:#8E1B1B">Проверка прекращена: сработал стоп-фактор</div><div class="muted">Скоринг не рассчитывался</div></div>')
+    } else {
+        [void]$sb.AppendLine(('<span class="score">{0}</span><span class="muted" style="font-size:11pt">/ 100</span>' -f $scoreText))
+        [void]$sb.AppendLine(('<span class="badge" style="background:{0}">{1}</span>' -f $zoneColor, (Get-HtmlEncoded $zoneName)))
+    }
+    [void]$sb.AppendLine('</div>')
+
+    if ($zone -eq 'stop' -and $Verdict.stopFactors.Count -gt 0) {
+        [void]$sb.AppendLine('<h2>Стоп-факторы</h2><table><tr><th style="width:8%">Код</th><th style="width:38%">Основание</th><th>Факт</th><th style="width:20%">Источник</th></tr>')
+        foreach ($s in $Verdict.stopFactors) {
+            [void]$sb.AppendLine(('<tr class="fired"><td><b>{0}</b></td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f (Get-HtmlEncoded $s.code), (Get-HtmlEncoded $s.title), (Get-HtmlEncoded $s.fact), (Get-HtmlEncoded $s.source)))
+        }
+        [void]$sb.AppendLine('</table>')
+    }
+
+    # ---------- 3. Кто проверялся ----------
+    [void]$sb.AppendLine('<h2>Кто проверялся</h2>')
+    if ($null -ne $subject) {
+        [void]$sb.AppendLine('<table class="kv">')
+        [void]$sb.AppendLine(('<tr><td>Наименование</td><td><b>{0}</b></td></tr>' -f (Get-HtmlEncoded $subject.name)))
+        [void]$sb.AppendLine(('<tr><td>ИНН / ОГРН / КПП</td><td>{0} / {1} / {2}</td></tr>' -f (Get-HtmlEncoded $subject.inn), (Get-HtmlEncoded $subject.ogrn), (Get-HtmlEncoded $subject.kpp)))
+        [void]$sb.AppendLine(('<tr><td>Статус</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subject.statusText)))
+        [void]$sb.AppendLine(('<tr><td>Адрес</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subject.address)))
+        [void]$sb.AppendLine(('<tr><td>Основной ОКВЭД</td><td>{0} — {1}</td></tr>' -f (Get-HtmlEncoded $subject.okved), (Get-HtmlEncoded $subject.okvedName)))
+        [void]$sb.AppendLine(('<tr><td>Руководитель</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subject.directorFio)))
+        [void]$sb.AppendLine(('<tr><td>Уставный капитал</td><td>{0}</td></tr>' -f (Format-Money $subject.charterCapital)))
+        [void]$sb.AppendLine(('<tr><td>Среднесписочная численность</td><td>{0}</td></tr>' -f $subject.employees))
+        [void]$sb.AppendLine('</table>')
+    } else {
+        [void]$sb.AppendLine('<div class="note">Субъект не найден в ЕГРЮЛ либо проверка завершена до сбора реквизитов.</div>')
+    }
+
+    # связанные лица
+    if ($Verdict.persons.Count -gt 0) {
+        [void]$sb.AppendLine('<h3>Связанные физические лица</h3><table><tr><th>ФИО</th><th style="width:14%">Роль</th><th style="width:14%">Дата рождения</th><th style="width:12%">Зона</th><th style="width:14%">Балл</th></tr>')
+        foreach ($p in $Verdict.persons) {
+            $pZone = '—'; $pScore = '—'
+            if ($p.stopFactors.Count -gt 0) { $pZone = 'Стоп' }
+            elseif ($p.indicators.Count -gt 0) {
+                $psc = Get-ScoreResult -IndicatorResults $p.indicators -Coverage 1.0
+                $pZone = Format-ZoneName $psc.zone
+                $pScore = [string]$psc.score
+            }
+            $roleText = $p.role
+            if ($p.role -eq 'director') { $roleText = 'руководитель' }
+            elseif ($p.role -eq 'founder') { $roleText = 'учредитель' }
+            $bd = $p.birthDate
+            if (-not $bd) { $bd = 'не установлена' }
+            [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td></tr>' -f (Get-HtmlEncoded $p.fio), (Get-HtmlEncoded $roleText), (Get-HtmlEncoded $bd), (Get-HtmlEncoded $pZone), $pScore))
+        }
+        [void]$sb.AppendLine('</table>')
+    }
+
+    # ---------- 4. Сработавшие индикаторы ----------
+    if ($Verdict.fired.Count -gt 0) {
+        [void]$sb.AppendLine('<h2>Сработавшие индикаторы</h2>')
+        [void]$sb.AppendLine('<table><tr><th style="width:7%">Код</th><th style="width:26%">Показатель</th><th>Факт</th><th style="width:18%">Порог</th><th style="width:6%">Вес</th></tr>')
+        foreach ($i in $Verdict.fired) {
+            [void]$sb.AppendLine(('<tr class="fired"><td><b>{0}</b></td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td></tr>' -f `
+                (Get-HtmlEncoded $i.code), (Get-HtmlEncoded $i.title), (Get-HtmlEncoded $i.fact), (Get-HtmlEncoded $i.threshold), $i.p))
+        }
+        [void]$sb.AppendLine('</table>')
+        $modeText = 'Формула: q = p × conf; R = 1 − Π(1 − q); балл = 100 × min(1; K₀ × R).'
+        if ([string]$Verdict.scoringMode -eq 'count') {
+            $modeText = 'Модель «счёт признаков»: балл = 20 × число значимых сработавших признаков (p ≥ 0,15), максимум 100. Слабые признаки показаны как наблюдения и на балл не влияют.'
+        }
+        [void]$sb.AppendLine(('<div class="small">' + $modeText + '</div>'))
+    }
+
+    # ---------- 5. Что проверено и чисто ----------
+    if ($Verdict.clean.Count -gt 0) {
+        [void]$sb.AppendLine('<h2>Проверено, признак не выявлен</h2>')
+        [void]$sb.AppendLine('<table><tr><th style="width:7%">Код</th><th style="width:40%">Проверка</th><th>Факт</th></tr>')
+        foreach ($i in $Verdict.clean) {
+            [void]$sb.AppendLine(('<tr class="clean"><td><b>{0}</b></td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded $i.code), (Get-HtmlEncoded $i.title), (Get-HtmlEncoded $i.fact)))
+        }
+        [void]$sb.AppendLine('</table>')
+    }
+
+    # ---------- 6. Финансы и налоги ----------
+    if ($null -ne $subject -and $null -ne $subject.financials) {
+        [void]$sb.AppendLine('<h2>Финансы и налоги</h2>')
+        [void]$sb.AppendLine('<table><tr><th>Показатель</th><th style="width:18%">Значение</th></tr>')
+        foreach ($f in $Verdict.fired) {
+            if ($f.code -eq 'IB-07') { [void]$sb.AppendLine(('<tr><td>Налоговая нагрузка</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $f.fact))) }
+            if ($f.code -eq 'IB-11') { [void]$sb.AppendLine(('<tr><td>Средняя зарплата</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $f.fact))) }
+        }
+        [void]$sb.AppendLine('</table>')
+    }
+
+    # ---------- 7. Связи ----------
+    if ($null -ne $Check -and $Check.links.Count -gt 0) {
+        [void]$sb.AppendLine('<h2>Граф связей</h2><table><tr><th style="width:20%">Тип</th><th>От</th><th>К</th><th style="width:16%">Роль</th></tr>')
+        $typeNames = @{ 'management'='руководство'; 'share'='участие'; 'payment'='платёж'; 'address'='адрес'; 'phone'='телефон'; 'account'='счёт' }
+        foreach ($l in $Check.links) {
+            $tn = $l.type
+            if ($typeNames.ContainsKey($l.type)) { $tn = $typeNames[$l.type] }
+            [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f (Get-HtmlEncoded $tn), (Get-HtmlEncoded $l.fromId), (Get-HtmlEncoded $l.toId), (Get-HtmlEncoded $l.role)))
+        }
+        [void]$sb.AppendLine('</table>')
+    }
+
+    # ---------- 8. Выписка ----------
+    if ($null -ne $Verdict.statement -and $Verdict.statement.available) {
+        $st = $Verdict.statement
+        [void]$sb.AppendLine('<h2>Анализ банковской выписки</h2>')
+        [void]$sb.AppendLine('<div class="grid">')
+        [void]$sb.AppendLine(('<div class="card"><div class="n">{0}</div><div class="l">Период: {1} — {2}, операций {3}</div></div>' -f (Format-MoneyShort $st.metrics.sumIn), (Format-DateRu $st.dateFrom), (Format-DateRu $st.dateTo), $st.operations))
+        [void]$sb.AppendLine(('<div class="card"><div class="n">{0}</div><div class="l">Очищенная выручка (исключено {1}% поступлений)</div></div>' -f (Format-MoneyShort $st.cleanRevenue.cleanRevenue), [math]::Round($st.cleanRevenue.excludedShare*100,1)))
+        [void]$sb.AppendLine('</div>')
+        [void]$sb.AppendLine('<table><tr><th>Показатель</th><th style="width:24%">Значение</th></tr>')
+        [void]$sb.AppendLine(('<tr><td>Кредитовый оборот</td><td>{0}</td></tr>' -f (Format-Money $st.metrics.sumIn)))
+        [void]$sb.AppendLine(('<tr><td>Дебетовый оборот</td><td>{0}</td></tr>' -f (Format-Money $st.metrics.sumOut)))
+        [void]$sb.AppendLine(('<tr><td>Очищенная выручка</td><td><b>{0}</b></td></tr>' -f (Format-Money $st.cleanRevenue.cleanRevenue)))
+        if ($st.cleanRevenue.declaredRevenue -gt 0) {
+            [void]$sb.AppendLine(('<tr><td>Отчётность по ГИР БО</td><td>{0}</td></tr>' -f (Format-Money $st.cleanRevenue.declaredRevenue)))
+            [void]$sb.AppendLine(('<tr><td>Отношение выручки к отчётности</td><td>{0}</td></tr>' -f $st.cleanRevenue.ratio))
+        }
+        [void]$sb.AppendLine(('<tr><td>Уникальных плательщиков</td><td>{0}</td></tr>' -f $st.metrics.payers))
+        [void]$sb.AppendLine(('<tr><td>Доля быстрых списаний (2 дня)</td><td>{0}%</td></tr>' -f [math]::Round($st.metrics.fastShare*100,1)))
+        [void]$sb.AppendLine(('<tr><td>Доля налогов в обороте</td><td>{0}%</td></tr>' -f [math]::Round($st.metrics.taxShare*100,2)))
+        [void]$sb.AppendLine(('<tr><td>Доля наличных снятий</td><td>{0}%</td></tr>' -f [math]::Round($st.metrics.cashShare*100,1)))
+        [void]$sb.AppendLine(('<tr><td>Концентрация на крупнейшем контрагенте</td><td>{0}%</td></tr>' -f [math]::Round($st.metrics.concentration*100,1)))
+        [void]$sb.AppendLine('</table>')
+
+        if ($st.crossCheck.Count -gt 0) {
+            [void]$sb.AppendLine('<h3>Кросс-проверка контрагентов по рискам</h3><table><tr><th>Контрагент</th><th style="width:18%">Сумма</th><th style="width:22%">Признаки</th></tr>')
+            foreach ($c in $st.crossCheck) {
+                [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded $c.name), (Format-MoneyShort $c.amount), (Get-HtmlEncoded ($c.flags -join ', '))))
+            }
+            [void]$sb.AppendLine('</table>')
+        }
+        if ($st.beneficiaries.Count -gt 0) {
+            [void]$sb.AppendLine('<h3>Возможные бенефициары</h3><table><tr><th>Кандидат</th><th>Основание</th></tr>')
+            foreach ($b in $st.beneficiaries) {
+                [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td></tr>' -f (Get-HtmlEncoded $b.name), (Get-HtmlEncoded $b.reason)))
+            }
+            [void]$sb.AppendLine('</table>')
+        }
+    } elseif ($null -ne $Verdict.statement -and -not $Verdict.statement.available) {
+        [void]$sb.AppendLine('<h2>Анализ банковской выписки</h2>')
+        [void]$sb.AppendLine('<div class="note">Выписка не предоставлена либо не найдена. Транзитный профиль не оценивался.</div>')
+    }
+
+    # ---------- 9. Полнота данных ----------
+    [void]$sb.AppendLine('<h2>Полнота данных</h2>')
+    [void]$sb.AppendLine(('<div class="kv">Покрытие источников: <b>{0}%</b>' -f [math]::Round($Verdict.coverage*100,1)))
+    if ($Verdict.coverageApplied) {
+        [void]$sb.AppendLine(' <span class="muted">— применена поправка на полноту: балл поднят до нижней границы средней зоны</span>')
+    }
+    [void]$sb.AppendLine('</div>')
+    if ($Verdict.notChecked.Count -gt 0) {
+        [void]$sb.AppendLine('<div class="note"><b>Не проверено:</b> ' + (Get-HtmlEncoded (($Verdict.notChecked | ForEach-Object { $_.code + ' (' + $_.title + ')' }) -join '; ')) + '</div>')
+    }
+    if ($Verdict.notApplicable.Count -gt 0) {
+        [void]$sb.AppendLine('<div class="small">Неприменимо: ' + (Get-HtmlEncoded (($Verdict.notApplicable | ForEach-Object { $_.code }) -join ', ')) + '</div>')
+    }
+
+    # ---------- 10. Рекомендации ----------
+    if ($Verdict.advice.Count -gt 0) {
+        [void]$sb.AppendLine('<h2>Рекомендации</h2>')
+        foreach ($a in $Verdict.advice) {
+            [void]$sb.AppendLine(('<div class="advice"><div class="t">{0}</div><div>{1}</div></div>' -f (Get-HtmlEncoded $a.title), (Get-HtmlEncoded $a.text)))
+        }
+    }
+
+    # ---------- 11. Методика и дисклеймер ----------
+    [void]$sb.AppendLine('<h2>Методика</h2>')
+    [void]$sb.AppendLine(('<div class="small">Версия методики: {0}. Модель оценки: счёт значимых признаков (шаг 20, максимум 100). Зоны: низкая 0–14, средняя 15–54, высокая 55–100. Стоп-факторы проверяются до расчёта балла.</div>' -f (Get-HtmlEncoded $Verdict.methodVersion)))
+    [void]$sb.AppendLine('<div class="note"><b>Дисклеймер.</b> Отчёт является информационным материалом для принятия решения и не является юридическим заключением, а также оценкой в смысле Федерального закона № 135-ФЗ. Решение о сделке принимает человек. Данные прототипа — демонстрационные.</div>')
+
+    # ---------- приложение ----------
+    [void]$sb.AppendLine('<div class="footer">')
+    [void]$sb.AppendLine(('Хеш снимка фактов: {0}<br>Автор: {1} · Создан: {2}<br>Проверка: {3}' -f (Get-HtmlEncoded $Verdict.evidenceHash), (Get-HtmlEncoded $Verdict.author), (Get-HtmlEncoded $Verdict.createdAt), (Get-HtmlEncoded $Verdict.checkId)))
+    [void]$sb.AppendLine('</div>')
+    [void]$sb.AppendLine('</body></html>')
+
+    return $sb.ToString()
+}
+
+function Save-Report {
+    param($Verdict, $Check = $null, [string]$OutDir = '')
+
+    if (-not $OutDir) { $OutDir = Join-Path $script:AppRoot 'reports' }
+    if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
+
+    $name = 'verdict-' + $Verdict.verdictId + '-' + $Verdict.inn
+    $htmlPath = Join-Path $OutDir ($name + '.html')
+    $jsonPath = Join-Path $OutDir ($name + '.json')
+
+    $html = Build-ReportHtml -Verdict $Verdict -Check $Check
+    [System.IO.File]::WriteAllText($htmlPath, $html, (New-Object System.Text.UTF8Encoding($true)))
+
+    Write-JsonFile $jsonPath $Verdict
+
+    return @{ html = $htmlPath; json = $jsonPath; name = $name }
+}

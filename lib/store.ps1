@@ -1,0 +1,238 @@
+﻿# -*- coding: utf-8 -*-
+# Хранилище: проверки, факты, связи, вердикты. JSON-файлы в data/.
+
+$script:DataDir = Join-Path $script:AppRoot 'data'
+
+function Get-DataPath {
+    param([string]$Name)
+    return (Join-Path $script:DataDir $Name)
+}
+
+function Initialize-Store {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) {
+        New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+    }
+    $checksFile = Get-DataPath 'checks.json'
+    if (-not (Test-Path -LiteralPath $checksFile)) {
+        Write-JsonFile $checksFile @{ items = @(); counter = 0 }
+    }
+    $cacheFile = Get-DataPath 'cache.json'
+    if (-not (Test-Path -LiteralPath $cacheFile)) {
+        Write-JsonFile $cacheFile @{ entries = @{} }
+    }
+    $settingsFile = Get-DataPath 'settings.json'
+    if (-not (Test-Path -LiteralPath $settingsFile)) {
+        $default = @{
+            keys = @{
+                aggregator = ''
+                fedresurs  = ''
+                aml        = ''
+            }
+            storage = @{
+                personDays = 1825
+                verdictYears = 5
+            }
+        }
+        Write-JsonFile $settingsFile $default
+    }
+}
+
+function Get-Settings {
+    $s = Read-JsonFile (Get-DataPath 'settings.json')
+    return (ConvertTo-HashtableDeep $s)
+}
+
+function Save-Settings {
+    param($Settings)
+    Write-JsonFile (Get-DataPath 'settings.json') $Settings
+}
+
+# ---------- проверки ----------
+
+function Get-Checks {
+    $f = Read-JsonFile (Get-DataPath 'checks.json')
+    if ($null -eq $f) { return @{ items = @(); counter = 0 } }
+    return (ConvertTo-HashtableDeep $f)
+}
+
+function Save-Checks {
+    param($Store)
+    Write-JsonFile (Get-DataPath 'checks.json') $Store
+}
+
+function Get-Check {
+    param([string]$CheckId)
+    $store = Get-Checks
+    foreach ($c in $store.items) {
+        if ($c.checkId -eq $CheckId) { return $c }
+    }
+    return $null
+}
+
+function Save-Check {
+    param($Check)
+    $store = Get-Checks
+    $found = $false
+    for ($i = 0; $i -lt $store.items.Count; $i++) {
+        if ($store.items[$i].checkId -eq $Check.checkId) {
+            $store.items[$i] = $Check
+            $found = $true
+            break
+        }
+    }
+    if (-not $found) { $store.items = @($store.items) + @($Check) }
+    Save-Checks $store
+}
+
+function New-Check {
+    param([string]$Inn, [string]$RequestKey = '')
+
+    Initialize-Store
+    $store = Get-Checks
+
+    # идемпотентность
+    if ($RequestKey) {
+        foreach ($c in $store.items) {
+            if ($c.requestKey -eq $RequestKey) { return $c }
+        }
+    }
+
+    $checkId = New-Id 'CH'
+    $check = @{
+        checkId      = $checkId
+        requestKey   = if ($RequestKey) { $RequestKey } else { $checkId }
+        inn          = $Inn
+        subjectType  = Get-SubjectType $Inn
+        subjectId    = "INN:$Inn"
+        status       = 'in_progress'
+        stage        = 'le'
+        startedAt    = (Get-UtcNowIso)
+        finishedAt   = ''
+        methodVersion = ''
+        persons      = @()
+        statement    = $null
+        facts        = @()
+        links        = @()
+        verdict      = $null
+        hashes       = @{}
+        subject      = $null
+        log          = @()
+    }
+    Save-Check $check
+    return $check
+}
+
+function Update-Check {
+    param([string]$CheckId, [hashtable]$Changes)
+    $check = Get-Check $CheckId
+    if ($null -eq $check) { throw "Проверка не найдена: $CheckId" }
+    foreach ($k in $Changes.Keys) { $check[$k] = $Changes[$k] }
+    Save-Check $check
+    return $check
+}
+
+# ---------- факты ----------
+
+function New-Fact {
+    param(
+        [string]$SubjectId,
+        [string]$Code,
+        $Value,
+        [string]$Unit = '',
+        [string]$Source = '',
+        [string]$AuthorType = 'system',
+        [string]$Author = 'system',
+        [double]$Conf = 0,
+        [string]$Status = 'ok',
+        [string]$Note = ''
+    )
+    return @{
+        factId        = New-Id 'F'
+        subjectId     = $SubjectId
+        code          = $Code
+        value         = $Value
+        unit          = $Unit
+        source        = $Source
+        sourceStatus  = $Status          # ok | unavailable | skipped
+        authorType    = $AuthorType      # system | human
+        author        = $Author
+        conf          = $Conf
+        recordedAt    = (Get-UtcNowIso)
+        note          = $Note
+    }
+}
+
+function Add-Fact {
+    param($Check, $Fact)
+    $Check.facts = @($Check.facts) + @($Fact)
+    return $Fact
+}
+
+function Get-FactValue {
+    param($Check, [string]$Code, [string]$SubjectId = '')
+    $found = @()
+    foreach ($f in $Check.facts) {
+        if ($f.code -ne $Code) { continue }
+        if ($SubjectId -and $f.subjectId -ne $SubjectId) { continue }
+        $found += $f
+    }
+    if ($found.Count -eq 0) { return $null }
+    return $found[$found.Count - 1]
+}
+
+function Get-SourceStatus {
+    param($Check)
+    $statuses = @{}
+    foreach ($f in $Check.facts) {
+        $s = $f.source
+        if (-not $s) { continue }
+        if ($f.sourceStatus -eq 'ok') { $statuses[$s] = 'ok' }
+        elseif (-not $statuses.ContainsKey($s)) { $statuses[$s] = $f.sourceStatus }
+        elseif ($statuses[$s] -eq 'ok' -and $f.sourceStatus -ne 'ok') { }
+    }
+    return $statuses
+}
+
+# ---------- связи ----------
+
+function New-Link {
+    param(
+        [string]$Type,
+        [string]$FromId,
+        [string]$ToId,
+        $Share = $null,
+        [string]$Source = '',
+        [string]$Role = ''
+    )
+    return @{
+        linkId  = New-Id 'L'
+        type    = $Type
+        fromId  = $FromId
+        toId    = $ToId
+        share   = $Share
+        role    = $Role
+        source  = $Source
+        addedAt = (Get-UtcNowIso)
+    }
+}
+
+function Add-Link {
+    param($Check, $Link)
+    foreach ($l in $Check.links) {
+        if ($l.type -eq $Link.type -and $l.fromId -eq $Link.fromId -and $l.toId -eq $Link.toId) { return $l }
+    }
+    $Check.links = @($Check.links) + @($Link)
+    return $Link
+}
+
+# ---------- журнал ----------
+
+function Add-Log {
+    param($Check, [string]$Action, [string]$Detail = '')
+    $Check.log = @($Check.log) + @(@{
+        at     = (Get-UtcNowIso)
+        action = $Action
+        detail = $Detail
+    })
+    return $Check
+}
