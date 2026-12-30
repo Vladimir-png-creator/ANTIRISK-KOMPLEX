@@ -8,39 +8,30 @@ function Build-HomePage {
     if ($Error) { $errHtml = '<div class="err">' + (Get-HtmlEncoded $Error) + '</div>' }
 
     $content = @"
-<div class="card">
-  <h2>Проверка контрагента</h2>
-  <p class="muted">Введите ИНН юридического лица или индивидуального предпринимателя. Проверка выполняется по трём модулям: юрлицо, связанные физические лица, банковская выписка.</p>
+<section class="search-block">
+  <h2 class="section-title">Проверка контрагента</h2>
+  <p class="section-hint">Введите ИНН юридического лица или индивидуального предпринимателя. Проверка выполняется по трём модулям: юрлицо, связанные физические лица, банковская выписка.</p>
   $errHtml
-  <form method="post" action="/" enctype="multipart/form-data">
-    <label for="inn">ИНН</label>
-    <input type="text" id="inn" name="inn" class="wide" placeholder="10 или 12 цифр" maxlength="12" autofocus required inputmode="numeric" pattern="\d{10}|\d{12}">
-
-    <label for="statement">Банковская выписка (PDF, XLSX, CSV или TXT) — необязательно</label>
-    <input type="file" id="statement" name="statement" accept=".pdf,.xlsx,.csv,.txt" style="width:100%;padding:6px 0;font-size:13px">
-    <div class="small" style="margin-top:4px">
-      Если файл приложен — модуль 3 посчитает транзитный профиль, чистую выручку,
-      кросс-проверку контрагентов и бенефициаров. Нужны колонки: Дата, Сумма
-      (или Приход/Расход), Контрагент, Назначение платежа. Минимальный период — 90 дней.
-      PDF должен быть текстовым (не сканом).
+  <form method="post" action="/" enctype="multipart/form-data" class="search-form">
+    <div>
+      <label for="inn">ИНН</label>
+      <input type="text" id="inn" name="inn" class="input" placeholder="10 или 12 цифр" maxlength="12" autofocus required inputmode="numeric" pattern="\d{10}|\d{12}">
     </div>
-
-    <div style="margin-top:16px">
-      <button type="submit">Проверить</button>
+    <div>
+      <label for="statement">Банковская выписка (PDF, XLSX, CSV или TXT) — необязательно</label>
+      <input type="file" id="statement" name="statement" accept=".pdf,.xlsx,.csv,.txt" style="width:100%;padding:6px 0;font-size:13px">
+      <div class="field-hint" style="margin-top:4px">
+        Если файл приложен — модуль 3 посчитает транзитный профиль, чистую выручку,
+        кросс-проверку контрагентов и бенефициаров. Нужны колонки: Дата, Сумма
+        (или Приход/Расход), Контрагент, Назначение платежа. Минимальный период — 90 дней.
+        PDF должен быть текстовым (не сканом).
+      </div>
     </div>
+    <button type="submit" class="btn-primary">Проверить</button>
     <input type="hidden" id="statementJson" name="statementJson" value="">
-    <div id="stmt-msg" class="small"></div>
+    <div id="stmt-msg" class="field-hint" style="text-align:center"></div>
   </form>
-  <div class="demo-hint">
-    <b>Демо-ИНН для проверки</b> (у них есть готовые выписки для модуля 3):<br>
-    <code>7701234560</code> — чистая компания, низкий риск<br>
-    <code>7712345671</code> — техническая компания с транзитной выпиской, высокий риск<br>
-    <code>7736050003</code> — связи и группа компаний, средний риск<br>
-    <code>7720000014</code> — стоп-фактор: ликвидация<br>
-    <code>5024000016</code> — стоп-фактор: банкротство<br>
-    <code>1234567890</code> — ИНН не пройдёт контрольную сумму
-  </div>
-</div>
+</section>
 
 <script src="/js/ba-core.js"></script>
 <script>
@@ -406,6 +397,7 @@ function Build-HistoryPage {
 <div class="card">
   <h2 style="margin-top:0">Журнал проверок</h2>
   <table><tr><th style="width:14%">ИНН</th><th>Организация</th><th style="width:8%">Балл</th><th style="width:16%">Зона</th><th style="width:14%">Дата</th><th style="width:10%"></th></tr>$rows</table>
+  <p class="legal-back"><a class="btn btn-ghost btn-sm" href="/">На главную</a></p>
 </div>
 "@
     return (Get-PageShell -Title 'Журнал проверок' -Content $content -Active 'history')
@@ -429,7 +421,7 @@ function Build-SettingsPage {
     $content = @"
 <div class="card">
   <h2 style="margin-top:0">Настройки и ключи источников</h2>
-  <p class="muted">Ключи хранятся в файле data/settings.json и не попадают в отчёты и журналы. В демо-режиме внешние обращения не выполняются.</p>
+  <p class="muted">Ключи хранятся локально в файле data/settings.json и не попадают в отчёты и журналы.</p>
   $savedHtml
   <form method="post" action="/settings">
     <label for="aggregator">Ключ агрегатора (ФССП, арбитраж, суды)</label>
@@ -441,7 +433,74 @@ function Build-SettingsPage {
     <div style="margin-top:18px"><button type="submit">Сохранить</button></div>
   </form>
   <div class="note" style="margin-top:16px"><b>Как это работает.</b> При заданном ключе агрегатора проверки ФССП и арбитража выполняются через API. Если ключ не задан, эти проверки помечаются как «не проверено» и влияют на покрытие.</div>
+  <p class="legal-back"><a class="btn btn-ghost btn-sm" href="/">На главную</a></p>
 </div>
 "@
     return (Get-PageShell -Title 'Настройки' -Content $content -Active 'settings')
+}
+
+
+function Build-ExitPage {
+    $content = @"
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Работа завершена — АНТИРИСК</title>
+<link rel="stylesheet" href="/static/style.css">
+</head><body>
+  <main style="text-align:center;padding-top:80px">
+    <div class="card" style="max-width:560px;margin:0 auto;text-align:center">
+      <h2>Работа программы завершена</h2>
+      <p class="muted">Сервер остановлен, окно браузера можно закрыть.</p>
+      <p class="small" style="margin-top:18px">Чтобы начать снова — запустите start.bat.</p>
+    </div>
+  </main>
+  <script>setTimeout(function () { try { window.close(); } catch (e) {} }, 500);</script>
+</body></html>
+"@
+    return $content
+}
+
+
+function Build-UpdatePage {
+    param($Check = $null)
+
+    $cur = Get-HtmlEncoded ([string]$script:AppVersion)
+    $relUrl = Get-HtmlEncoded ([string]$script:UpdateReleasesUrl)
+
+    $resultHtml = ''
+    if ($null -ne $Check) {
+        if ($Check.ok) {
+            if ($Check.available) {
+                $link = ''
+                if ($Check.url) {
+                    $link = ' <a class="btn btn-orange btn-sm" href="' + (Get-HtmlEncoded ([string]$Check.url)) + '" target="_blank" rel="noopener">Открыть релиз</a>'
+                }
+                $when = ''
+                if ($Check.published) {
+                    $pd = [string]$Check.published
+                    if ($pd.Length -ge 10) { $pd = $pd.Substring(0, 10) }
+                    $when = ' от ' + (Get-HtmlEncoded $pd)
+                }
+                $resultHtml = '<div class="note"><b>Доступна новая версия ' + (Get-HtmlEncoded ([string]$Check.version)) + '</b>' + $when + '. Скачайте релиз на GitHub.' + $link + '</div>'
+            } else {
+                $resultHtml = '<div class="ok">Установлена последняя версия (' + $cur + '). Новых обновлений нет.</div>'
+            }
+        } else {
+            $resultHtml = '<div class="err">Не удалось проверить обновления: ' + (Get-HtmlEncoded ([string]$Check.error)) + '</div>'
+        }
+    }
+
+    $content = @"
+<section class="search-block">
+  <h2 class="section-title">Проверки обновлений</h2>
+  <p class="section-hint">Текущая версия программы: <b>$cur</b>. Проверка выполняется по опубликованным релизам на GitHub.</p>
+  $resultHtml
+  <form method="post" action="/update" class="search-form">
+    <button type="submit" class="btn-primary">Проверить обновления</button>
+  </form>
+  <p class="small" style="margin-top:16px">Релизы: <a href="$relUrl" target="_blank" rel="noopener">$relUrl</a></p>
+  <p class="legal-back"><a class="btn btn-ghost btn-sm" href="/">На главную</a></p>
+</section>
+"@
+    return (Get-PageShell -Title 'Проверки обновлений' -Content $content)
 }

@@ -52,7 +52,7 @@ function Build-ReportHtml {
   h1 { font-size: 20pt; color: #1B3A5C; margin: 0 0 4px 0; }
   h2 { font-size: 13pt; color: #1B3A5C; margin: 22px 0 8px 0; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
   h3 { font-size: 11pt; color: #1B3A5C; margin: 14px 0 6px 0; }
-  .brand { color: #F56920; font-size: 10pt; font-weight: bold; letter-spacing: 1px; }
+  .brand { color: #3a8dde; font-size: 10pt; font-weight: bold; letter-spacing: 1px; }
   .muted { color: #6b7a8f; font-size: 9pt; }
   .head { border: 1px solid #cbd5e1; padding: 12px 14px; margin: 10px 0 4px 0; }
   .scorebox { display: flex; align-items: center; gap: 18px; margin: 14px 0; }
@@ -65,7 +65,7 @@ function Build-ReportHtml {
   .kv td:first-child { width: 32%; color: #52606d; }
   .fired { border-left: 3px solid #B5541F; }
   .clean { border-left: 3px solid #2E7D32; }
-  .note { background: #FDF0E7; border-left: 3px solid #F56920; padding: 8px 12px; margin: 8px 0; font-size: 9.5pt; }
+  .note { background: #eaf2f9; border-left: 3px solid #3a8dde; padding: 8px 12px; margin: 8px 0; font-size: 9.5pt; }
   .advice { border: 1px solid #cbd5e1; padding: 8px 12px; margin: 6px 0; }
   .advice .t { font-weight: bold; color: #1B3A5C; }
   .small { font-size: 8.5pt; color: #6b7a8f; }
@@ -76,10 +76,15 @@ function Build-ReportHtml {
   .card { border: 1px solid #d6dee6; padding: 8px 10px; }
   .card .n { font-size: 15pt; font-weight: bold; color: #1B3A5C; }
   .card .l { font-size: 8pt; color: #6b7a8f; }
+  .topbar { text-align: right; margin: 0 0 8px 0; }
+  .newcheck { display: inline-block; background: #3a8dde; color: #fff; text-decoration: none; padding: 7px 16px; border-radius: 8px; font-weight: bold; font-size: 10pt; }
+  .newcheck:hover { background: #2f77c6; }
+  @media print { .no-print { display: none !important; } }
 </style></head><body>
 '@)
 
     # ---------- 1. Шапка ----------
+    [void]$sb.AppendLine('<div class="topbar no-print"><a class="newcheck" href="/">&larr; Новая проверка</a></div>')
     [void]$sb.AppendLine('<div class="brand">АНТИРИСК</div>')
     [void]$sb.AppendLine('<h1>Отчёт о проверке контрагента</h1>')
     [void]$sb.AppendLine('<div class="head">')
@@ -260,7 +265,7 @@ function Build-ReportHtml {
     # ---------- 11. Методика и дисклеймер ----------
     [void]$sb.AppendLine('<h2>Методика</h2>')
     [void]$sb.AppendLine(('<div class="small">Версия методики: {0}. Модель оценки: счёт значимых признаков (шаг 20, максимум 100). Зоны: низкая 0–14, средняя 15–54, высокая 55–100. Стоп-факторы проверяются до расчёта балла.</div>' -f (Get-HtmlEncoded $Verdict.methodVersion)))
-    [void]$sb.AppendLine('<div class="note"><b>Дисклеймер.</b> Отчёт является информационным материалом для принятия решения и не является юридическим заключением, а также оценкой в смысле Федерального закона № 135-ФЗ. Решение о сделке принимает человек. Данные прототипа — демонстрационные.</div>')
+    [void]$sb.AppendLine('<div class="note"><b>Дисклеймер.</b> Отчёт является информационным материалом для принятия решения и не является юридическим заключением, а также оценкой в смысле Федерального закона № 135-ФЗ. Решение о сделке принимает человек.</div>')
 
     # ---------- приложение ----------
     [void]$sb.AppendLine('<div class="footer">')

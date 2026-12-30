@@ -40,10 +40,7 @@ $url = $prefix
 Write-Host ""
 Write-Host "  АНТИРИСК — веб-визард запущен" -ForegroundColor Cyan
 Write-Host "  Откройте в браузере: $url" -ForegroundColor Green
-Write-Host "  Демо-ИНН: 7701234560 (низкий), 7712345671 (высокий)," -ForegroundColor DarkGray
-Write-Host "            7736050003 (средний), 7720000014 (стоп-ликвидация)," -ForegroundColor DarkGray
-Write-Host "            5024000016 (стоп-банкротство)" -ForegroundColor DarkGray
-Write-Host "  Остановить: Ctrl+C" -ForegroundColor DarkGray
+Write-Host "  Завершить работу — кнопка «Завершить работу» на стартовой странице или Ctrl+C" -ForegroundColor DarkGray
 Write-Host ""
 
 if (-not $NoBrowser) {
@@ -76,11 +73,70 @@ function Send-Redirect {
     }
 }
 
+function Test-SameOriginRequest {
+    param($Request, [int]$Port)
+    # Принимаем только запросы своего origin (защита от CSRF/DNS rebinding):
+    # Host, Origin и Sec-Fetch-Site должны указывать на localhost этого сервера.
+    $allowed = @("localhost:$Port", "127.0.0.1:$Port")
+    $hostH = [string]$Request.Headers['Host']
+    if ($hostH) {
+        if ($allowed -notcontains $hostH.ToLowerInvariant()) { return $false }
+    }
+    $origin = [string]$Request.Headers['Origin']
+    if ($origin) {
+        $ok = $false
+        foreach ($a in $allowed) { if ($origin.ToLowerInvariant() -eq ('http://' + $a)) { $ok = $true; break } }
+        if (-not $ok) { return $false }
+    }
+    $fs = [string]$Request.Headers['Sec-Fetch-Site']
+    if ($fs) {
+        $fs = $fs.ToLowerInvariant()
+        if ($fs -ne 'same-origin' -and $fs -ne 'none') { return $false }
+    }
+    return $true
+}
+
 function ConvertFrom-FormBody {
     param([string]$Body)
     return (ConvertFrom-UrlEncoded $Body)
 }
 
+
+function Invoke-UpdateCheck {
+    # Сверка с последним релизом GitHub (как «Проверка обновлений» в АНТИРИСК ДЛЯ РАБОТЫ):
+    # читаем /releases/latest и сравниваем версию тега с текущей версией платформы.
+    $out = @{ ok = $false; available = $false; current = [string]$script:AppVersion; version = ''; tag = ''; url = ''; published = ''; error = '' }
+    try {
+        $req = [System.Net.HttpWebRequest]::Create([string]$script:UpdateApiUrl)
+        $req.Method = 'GET'
+        $req.Timeout = 12000
+        $req.UserAgent = 'AntiriskKompleks/' + [string]$script:AppVersion
+        $req.Accept = 'application/vnd.github+json'
+        $resp = $req.GetResponse()
+        try {
+            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            $txt = $sr.ReadToEnd()
+            $sr.Close()
+        } finally { $resp.Close() }
+        $j = $txt | ConvertFrom-Json
+        $tag = [string]$j.tag_name
+        if ([string]::IsNullOrWhiteSpace($tag)) { $out.error = 'в ответе GitHub нет tag_name'; return $out }
+        $ver = $tag
+        if ($ver -match '^v') { $ver = $ver.Substring(1) }
+        $out.tag = $tag
+        $out.version = $ver
+        $out.url = [string]$j.html_url
+        $out.published = [string]$j.published_at
+        $c = $null; $r = $null
+        try { $c = [version]([string]$script:AppVersion) } catch { }
+        try { $r = [version]$ver } catch { }
+        $out.available = ($null -ne $c -and $null -ne $r -and $r -gt $c)
+        $out.ok = $true
+    } catch {
+        $out.error = $_.Exception.Message
+    }
+    return $out
+}
 
 try {
     while ($listener.IsListening) {
@@ -248,6 +304,17 @@ try {
                 continue
             }
 
+            if ($path -eq '/update' -and $method -eq 'GET') {
+                Send-Response -Context $context -Body (Build-UpdatePage)
+                continue
+            }
+
+            if ($path -eq '/update' -and $method -eq 'POST') {
+                $chk = Invoke-UpdateCheck
+                Send-Response -Context $context -Body (Build-UpdatePage -Check $chk)
+                continue
+            }
+
             if ($path -eq '/js/ba-core.js' -or $path -eq '/js/pdfjs/pdf.min.mjs' -or $path -eq '/js/pdfjs/pdf.worker.min.mjs') {
                 $staticName = $path.Substring(4)
                 $staticPath = Join-Path (Join-Path $script:AppRoot 'web\js') ($staticName -replace '/', '\')
@@ -263,6 +330,15 @@ try {
             if ($path -eq '/static/style.css') {
                 Send-Response -Context $context -Body (Get-Css) -ContentType 'text/css; charset=utf-8'
                 continue
+            }
+
+            if ($path -eq '/exit' -and $method -eq 'GET') {
+                if (-not (Test-SameOriginRequest -Request $request -Port $Port)) {
+                    Send-Response -Context $context -Body 'Forbidden' -Status 403 -ContentType 'text/plain; charset=utf-8'
+                    continue
+                }
+                Send-Response -Context $context -Body (Build-ExitPage)
+                break
             }
 
             Send-Response -Context $context -Body (Build-NotFoundPage) -Status 404
