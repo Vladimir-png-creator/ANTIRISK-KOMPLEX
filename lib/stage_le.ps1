@@ -12,6 +12,12 @@ function Get-FireStatus {
 function Get-SubjectCompany {
     param([string]$Inn, [hashtable]$Options = @{})
 
+    # Карточка уже получена на шаге «Уточнение данных» — не запрашиваем заново.
+    if ($Options.ContainsKey('preResolved') -and $null -ne $Options['preResolved']) {
+        $pre = $Options['preResolved']
+        if ($pre -is [System.Collections.IDictionary] -and $pre.ContainsKey('status')) { return $pre }
+    }
+
     $mode = 'demo'
     if ($Options.ContainsKey('sourceMode')) { $mode = [string]$Options['sourceMode'] }
     if ($Options.ContainsKey('live')) { if ([bool]$Options['live']) { $mode = 'live' } }
@@ -19,6 +25,11 @@ function Get-SubjectCompany {
     $demo = Get-DemoCompany $Inn
 
     if ($mode -eq 'live') {
+        # дополнительные источники (ЧЕККО), если задан его ключ
+        $extra = Get-AdditionalCompanySource -Inn $Inn
+        if ($null -ne $extra) {
+            return @{ status = 'ok'; company = $extra; reason = ''; mode = 'live'; source = 'ЧЕККО' }
+        }
         # живой ЕГРЮЛ: демо-данные не используются
         $live = Find-EgrulCompany -Inn $Inn
         if ($live.status -eq 'ok') {
@@ -39,11 +50,57 @@ function Get-SubjectCompany {
         return @{ status = 'notFound'; company = $null; reason = 'Нет в демо-базе (живой запрос отключён)'; mode = 'demo' }
     }
 
+    # дополнительные источники (ЧЕККО), если задан его ключ
+    $extra = Get-AdditionalCompanySource -Inn $Inn
+    if ($null -ne $extra) {
+        return @{ status = 'ok'; company = $extra; reason = ''; mode = 'live'; source = 'ЧЕККО' }
+    }
+
     $live = Find-EgrulCompany -Inn $Inn
     if ($live.status -eq 'ok') {
         return @{ status = 'ok'; company = $live.company; reason = ''; mode = 'live' }
     }
     return @{ status = $live.status; company = $null; reason = $live.reason; mode = 'live' }
+}
+
+# Список связанных лиц компании для шага «Уточнение данных»: руководитель (ЕИО)
+# и учредители-физлица. Для каждого — ключ лица, роль, ФИО, ИНН и известная дата
+# рождения (из карточки или найденная по ФИО в открытых источниках).
+function Get-CompanyPersonsList {
+    param($Company)
+
+    $list = New-Object System.Collections.ArrayList
+    if ($null -eq $Company) { return ,@() }
+
+    $seen = @{}
+    $candidates = @()
+    $d = Get-Prop $Company 'director'
+    if ($null -ne $d -and [string](Get-Prop $d 'fio')) {
+        $candidates += @{ role = 'director'; fio = [string](Get-Prop $d 'fio'); inn = [string](Get-Prop $d 'inn'); birthDate = [string](Get-Prop $d 'birthDate') }
+    }
+    foreach ($f in @(Get-Prop $Company 'founders')) {
+        if ($null -eq $f) { continue }
+        if ([string](Get-Prop $f 'type') -ne 'person') { continue }
+        $fio = [string](Get-Prop $f 'fio')
+        if (-not $fio) { continue }
+        $candidates += @{ role = 'founder'; fio = $fio; inn = [string](Get-Prop $f 'inn'); birthDate = [string](Get-Prop $f 'birthDate') }
+    }
+    foreach ($c in $candidates) {
+        if ($seen.ContainsKey($c.fio)) { continue }
+        $seen[$c.fio] = $true
+        $bd = [string]$c.birthDate
+        $fromOpen = $false
+        if (-not $bd) {
+            $found = Find-BirthDateByFio $c.fio
+            if ($found) { $bd = [string]$found; $fromOpen = $true }
+        }
+        $key = Get-PersonId -Inn $c.inn -Fio $c.fio
+        [void]$list.Add(@{
+            key = $key; role = $c.role; fio = $c.fio; inn = $c.inn
+            birthDate = $bd; birthKnown = (-not [string]::IsNullOrWhiteSpace($bd)); birthFromOpen = $fromOpen
+        })
+    }
+    return ,@($list.ToArray())
 }
 
 
@@ -163,6 +220,36 @@ function Invoke-StageLe {
 
     $company = Add-CompanyDefaults $company
 
+    # ---------- даты рождения, введённые пользователем на шаге «Уточнение данных» ----------
+    # $Options['birthDates']: хеш «ключ лица (INN:… / P:…) -> yyyy-MM-dd».
+    # Заполняем только там, где дата ещё не известна (карточка её не даёт).
+    $manualBirth = @{}
+    $manualBirthApplied = @{}
+    if ($Options.ContainsKey('birthDates') -and $null -ne $Options['birthDates']) {
+        $mb = $Options['birthDates']
+        if ($mb -is [System.Collections.IDictionary]) {
+            foreach ($k in @($mb.Keys)) { $manualBirth[[string]$k] = [string]$mb[$k] }
+        }
+    }
+    if ($manualBirth.Count -gt 0) {
+        $applyManualBirth = {
+            param($Obj)
+            if ($null -eq $Obj) { return }
+            $fioP = [string](Get-Prop $Obj 'fio')
+            $innP = [string](Get-Prop $Obj 'inn')
+            if ([string]::IsNullOrWhiteSpace($fioP) -and [string]::IsNullOrWhiteSpace($innP)) { return }
+            $pkey = Get-PersonId -Inn $innP -Fio $fioP
+            if ([string]::IsNullOrWhiteSpace([string](Get-Prop $Obj 'birthDate')) -and $manualBirth.ContainsKey($pkey) -and $manualBirth[$pkey]) {
+                $Obj['birthDate'] = $manualBirth[$pkey]
+                $manualBirthApplied[$pkey] = $true
+            }
+        }
+        & $applyManualBirth $company['director']
+        foreach ($f in @($company['founders'])) {
+            if ($null -ne $f -and [string](Get-Prop $f 'type') -eq 'person') { & $applyManualBirth $f }
+        }
+    }
+
     # ---------- статус: прекращение деятельности по ЕГРЮЛ ----------
     # У живой записи есть поле terminationDate — оно означает прекращение.
     $termDate = [string](Get-Prop $company 'terminationDate')
@@ -170,6 +257,40 @@ function Invoke-StageLe {
         $company['liquidation'] = $true
         $company['status'] = 'LIQUIDATED'
         $company['statusText'] = 'Прекратила деятельность (' + $termDate + ')'
+    }
+
+    # ---------- источник реквизитов (для фактов и ссылок) ----------
+    $factSource = 'ЕГРЮЛ'
+    $srcName = [string](Get-Prop $company 'source')
+    if ($srcName) { $factSource = $srcName }
+    if ($sourceMode -ne 'demo') {
+        $srcLabel = $factSource
+        if ($sourceMode -eq 'live' -and $factSource -eq 'ЕГРЮЛ') { $srcLabel = 'ЕГРЮЛ (открытый поиск)' }
+        Add-Log $Check 'le.source' ("Источник карточки организации: " + $srcLabel) | Out-Null
+    }
+
+    # ---------- дополнительные источники: ЕФРСБ/банкротство, арбитраж, ФССП ----------
+    # bank-checkup включается, когда основной ключ ЕФРСБ не задан, а логин/пароль
+    # bank-checkup указаны в «Настройки и ключи».
+    if ($sourceMode -ne 'demo' -and (Test-UseBankCheckupForFedresurs)) {
+        $regData = $null
+        try { $regData = Get-BankCheckupRegistry -Inn $inn } catch { $regData = $null }
+        if ($null -ne $regData) {
+            $bc = Merge-BankCheckupRegistry -Company $company -Registry $regData
+            if ($bc.ok) {
+                $bkText = 'нет'
+                if ($company.fedresurs.bankruptcy) { $bkText = 'да' }
+                Add-Log $Check 'le.bankCheckup' ("bank-checkup: ЕФРСБ проверен, банкротство — " + $bkText + "; арбитражных дел: " + $bc.legalCases + "; исполнительных производств: " + $bc.enforcements) | Out-Null
+                if ($bc.legalCases -gt 0) {
+                    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'ARBITRAZH.TOTAL' -Value $bc.legalCases -Unit 'дел' -Source 'bank-checkup' -Conf 0.9 -Note ('сумма исков: ' + (Format-Num ([double]$bc.legalCasesSum) 0) + ' ₽')) | Out-Null
+                }
+                if ($bc.enforcements -gt 0) {
+                    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'FSSP.TOTAL' -Value $bc.enforcements -Unit 'произв.' -Source 'bank-checkup' -Conf 0.9 -Note ('задолженность: ' + (Format-Num ([double]$bc.enforcementsDebt) 0) + ' ₽')) | Out-Null
+                }
+            }
+        } else {
+            Add-Log $Check 'le.bankCheckup' 'bank-checkup: данные не получены (сервис не ответил или учётные данные не приняты)' | Out-Null
+        }
     }
 
     # ---------- реквизиты ----------
@@ -192,13 +313,14 @@ function Invoke-StageLe {
         directorFio = $company.director.fio
         directorInn = $company.director.inn
         directorBirthDate = $company.director.birthDate
+        founders = @($company.founders)
     }
 
-    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.NAME' -Value $company.name -Source 'ЕГРЮЛ' -Conf 1.0) | Out-Null
-    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.STATUS' -Value $company.status -Source 'ЕГРЮЛ' -Conf 1.0) | Out-Null
-    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.ADDRESS' -Value $company.address -Source 'ЕГРЮЛ' -Conf 1.0) | Out-Null
-    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.OKVED' -Value $company.okved -Source 'ЕГРЮЛ' -Conf 1.0) | Out-Null
-    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.CAPITAL' -Value $company.charterCapital -Unit 'руб' -Source 'ЕГРЮЛ' -Conf 1.0) | Out-Null
+    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.NAME' -Value $company.name -Source $factSource -Conf 1.0) | Out-Null
+    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.STATUS' -Value $company.status -Source $factSource -Conf 1.0) | Out-Null
+    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.ADDRESS' -Value $company.address -Source $factSource -Conf 1.0) | Out-Null
+    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.OKVED' -Value $company.okved -Source $factSource -Conf 1.0) | Out-Null
+    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.CAPITAL' -Value $company.charterCapital -Unit 'руб' -Source $factSource -Conf 1.0) | Out-Null
 
     # ---------- СТОП-КОНТУР ----------
     $stops = @()
@@ -207,7 +329,7 @@ function Invoke-StageLe {
     # S-03 ликвидация
     if ($company.liquidation -or $company.status -eq 'LIQUIDATING' -or $company.status -eq 'LIQUIDATED') {
         $stops += @{ code='S-03'; title='Ликвидация, прекращение деятельности или исключение из ЕГРЮЛ'
-                     fact=("Статус в ЕГРЮЛ: " + $company.statusText); source='ЕГРЮЛ' }
+                     fact=("Статус в ЕГРЮЛ: " + $company.statusText); source=$factSource }
     }
     # S-02 банкротство
     if ($company.fedresurs.bankruptcy) {
@@ -218,7 +340,7 @@ function Invoke-StageLe {
     # S-05 недостоверность
     if ($company.invalidEntries.Count -gt 0) {
         $stops += @{ code='S-05'; title='Запись о недостоверности сведений'
-                     fact=($company.invalidEntries -join '; '); source='ЕГРЮЛ' }
+                     fact=($company.invalidEntries -join '; '); source=$factSource }
     }
     # S-01 перечень 115-ФЗ по директору и учредителям
     $personsAll = @()
@@ -286,7 +408,8 @@ function Invoke-StageLe {
     foreach ($p in $persons) {
         $personKey = if ($p.inn) { "INN:" + $p.inn } else { "P:" + (Get-Sha256 $p.fio).Substring(0,12) }
         $p['personId'] = $personKey
-        Add-Link $Check (New-Link -Type 'management' -FromId $personKey -ToId $subjectId -Source 'ЕГРЮЛ' -Role $p.role) | Out-Null
+        if ($manualBirthApplied.ContainsKey($personKey)) { $p['birthSource'] = 'Указано пользователем' }
+        Add-Link $Check (New-Link -Type 'management' -FromId $personKey -ToId $subjectId -Source $factSource -Role $p.role) | Out-Null
     }
 
     Add-Log $Check 'le.done' ("Индикаторов: " + $indResults.Count + ", лиц: " + $persons.Count) | Out-Null
@@ -306,16 +429,22 @@ function Get-LeIndicators {
     $res = @()
     $ok = { param($src) return ($Avail[$src] -eq 'ok') }
 
-    # У записи из живого ЕГРЮЛ (partial) нет финансов, налогов, учредителей
-    # и признаков массовости. Индикаторы этих блоков нельзя считать «чистыми»:
-    # они помечаются «не проверено», иначе отсутствие данных выглядело бы
-    # как отсутствие риска.
+    # У неполной записи (живой ЕГРЮЛ, карточка ЧЕККО — partial) нет части блоков:
+    # финансов, налогов, массовости, учредителей, ЕФРСБ. Индикаторы, которым нужны
+    # отсутствующие данные, нельзя считать «чистыми»: они помечаются «не проверено»,
+    # иначе отсутствие данных выглядело бы как отсутствие риска.
     $isPartial = $false
     if ($null -ne (Get-Prop $Company 'partial')) { $isPartial = [bool](Get-Prop $Company 'partial') }
-    $noFinancials = $isPartial
-    $noTax = $isPartial
-    $noMass = $isPartial
-    $noFounders = $isPartial
+    $hasFinancials = [bool](Get-Prop $Company 'hasFinancials')
+    $hasTaxData    = [bool](Get-Prop $Company 'hasTax')
+    $hasMassData   = [bool](Get-Prop $Company 'hasMass')
+    $hasFoundersData = [bool](Get-Prop $Company 'hasFounders')
+    $hasFedData    = [bool](Get-Prop $Company 'hasFedresurs')
+    $noFinancials = $isPartial -and -not $hasFinancials
+    $noTax = $isPartial -and -not $hasTaxData
+    $noMass = $isPartial -and -not $hasMassData
+    $noFounders = $isPartial -and -not $hasFoundersData
+    $noFed = $isPartial -and -not $hasFedData
 
     $skip = {
         param([string]$code, [string]$title, [double]$p, [double]$conf, [string]$src, [string]$why)
@@ -484,9 +613,15 @@ function Get-LeIndicators {
             -FactText 'адрес подтверждён' -Status 'clean'
 
     # IB-03 массовый учредитель
+    # Признак «МассУчред» из ЕГРЮЛ учитываем только у источника, который его даёт
+    # явно (ЧЕККО: hasMass=true); у демо- и открытой записи поведение прежнее.
+    $mf = [int](Get-Prop $Company 'massFounder')
+    $ib03Fired = ($mf -gt 0 -and [bool](Get-Prop $Company 'hasMass'))
+    $ib03Text = "учредителей: " + $Company.founders.Count
+    if ($ib03Fired) { $ib03Text = 'учредитель отмечен в ЕГРЮЛ как массовый' }
     $res += New-IndicatorResult -Code 'IB-03' -Title 'Массовый учредитель' -P 0.15 -Conf 0.4 `
             -Threshold 'один участник в более чем 10 организациях' -Source 'ЕГРЮЛ' `
-            -FactText ("учредителей: " + $Company.founders.Count) -Status 'clean'
+            -FactText $ib03Text -Status (Get-FireStatus $ib03Fired)
 
     # IB-05 совмещение ролей
     $res += New-IndicatorResult -Code 'IB-05' -Title 'Совмещение ролей руководителя и бухгалтера' -P 0.10 -Conf 0.15 `
@@ -514,24 +649,28 @@ function Get-LeIndicators {
             -Status 'notApplicable' -Note 'Проверяется на этапе анализа выписки'
 
     # ---------- постобработка для неполной записи ----------
-    # У живой записи ЕГРЮЛ нет финансов, налогов, учредителей и массовости.
-    # Индикатор, которому эти данные нужны, не может считаться «чистым»:
-    # отсутствие данных — это не отсутствие риска.
-    if ($isPartial) {
+    # Индикатор, которому нужны отсутствующие в источнике данные, не может
+    # считаться «чистым»: отсутствие данных — это не отсутствие риска.
+    if ($noFinancials -or $noTax -or $noMass -or $noFounders -or $noFed) {
         $needFinancials = @('IB-04','IB-08','IB-10','IB-17','IB-18')
         $needTax        = @('IB-07','IB-09','IB-11','IB-12','IB-19')
-        $needMass       = @('IB-01','IB-03','IB-22','IB-24')
+        $needMass       = @('IB-01','IB-03','IB-22')
+        $needPhone      = @('IB-24')
         $needFounders   = @('IB-05','IB-14')
         foreach ($i in $res) {
             if ($i.status -ne 'clean') { continue }
-            if ($needFinancials -contains $i.code) {
+            if ($noFinancials -and $needFinancials -contains $i.code) {
                 $i.status = 'notChecked'; $i.note = $whyNoFin
-            } elseif ($needTax -contains $i.code) {
+            } elseif ($noTax -and $needTax -contains $i.code) {
                 $i.status = 'notChecked'; $i.note = $whyNoTax
-            } elseif ($needMass -contains $i.code) {
+            } elseif ($noMass -and $needMass -contains $i.code) {
                 $i.status = 'notChecked'; $i.note = $whyNoMass
-            } elseif ($needFounders -contains $i.code) {
+            } elseif ($isPartial -and $needPhone -contains $i.code) {
+                $i.status = 'notChecked'; $i.note = $whyNoMass
+            } elseif ($noFounders -and $needFounders -contains $i.code) {
                 $i.status = 'notChecked'; $i.note = 'Нет данных об учредителях: источник не подключён'
+            } elseif ($noFed -and $i.code -eq 'IB-20') {
+                $i.status = 'notChecked'; $i.note = 'Нет данных ЕФРСБ: источник не подключён'
             }
         }
     }

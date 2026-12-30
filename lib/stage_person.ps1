@@ -29,6 +29,9 @@ function Invoke-PersonCheck {
     $stops = @()
     $indicators = @()
     $birthSource = 'ЕГРЮЛ'
+    if ($PersonInput -is [System.Collections.IDictionary] -and $PersonInput.ContainsKey('birthSource') -and $PersonInput['birthSource']) {
+        $birthSource = [string]$PersonInput['birthSource']
+    }
     $birthKnown = -not [string]::IsNullOrWhiteSpace($birthDate)
 
     # ---------- дата рождения: если нет — пробуем найти ----------
@@ -45,7 +48,7 @@ function Invoke-PersonCheck {
 
     Add-Fact $Check (New-Fact -SubjectId $personId -Code 'P.FIO' -Value $fio -Source 'ЕГРЮЛ' -Conf 1.0) | Out-Null
     if ($birthKnown) {
-        Add-Fact $Check (New-Fact -SubjectId $personId -Code 'P.BIRTHDATE' -Value $birthDate -Source $birthSource -Conf $(if ($birthSource -eq 'ЕГРЮЛ') { 1.0 } else { 0.4 })) | Out-Null
+        Add-Fact $Check (New-Fact -SubjectId $personId -Code 'P.BIRTHDATE' -Value $birthDate -Source $birthSource -Conf $(if ($birthSource -eq 'ЕГРЮЛ' -or $birthSource -eq 'Указано пользователем') { 1.0 } else { 0.4 })) | Out-Null
     }
 
     $person = @{

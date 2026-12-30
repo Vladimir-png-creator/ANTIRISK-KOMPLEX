@@ -7,7 +7,7 @@ if ($null -eq $script:AppRoot -or $script:AppRoot -eq '') {
     $script:AppRoot = Split-Path -Parent $PSScriptRoot
 }
 $__libDir = $PSScriptRoot
-foreach ($__f in @('common.ps1','store.ps1','scoring.ps1','sources.ps1','stage_le.ps1',
+foreach ($__f in @('common.ps1','store.ps1','scoring.ps1','sources.ps1','fallback_sources.ps1','stage_le.ps1',
                    'stage_person.ps1','stage_statement.ps1','stage_statement_indicators.ps1',
                    'verdict.ps1','egrul.ps1','statement_parser.ps1')) {
     $__p = Join-Path $__libDir $__f

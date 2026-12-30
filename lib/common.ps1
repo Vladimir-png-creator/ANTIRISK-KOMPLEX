@@ -29,11 +29,13 @@ function ConvertTo-HashtableDeep {
     }
     if ($InputObject -is [string] -or $InputObject -is [ValueType]) { return $InputObject }
     if ($InputObject -is [System.Collections.IEnumerable]) {
-        $list = @()
-        foreach ($item in $InputObject) { $list += , (ConvertTo-HashtableDeep $item) }
+        # ArrayList вместо $list += ... — иначе на больших массивах (операции
+        # выписки, индикаторы) получается квадратичная склейка.
+        $list = New-Object System.Collections.ArrayList
+        foreach ($item in $InputObject) { [void]$list.Add((ConvertTo-HashtableDeep $item)) }
         # Пустой массив PowerShell при возврате «разворачивает» в ничто ($null).
         # Запятая запрещает развёртку: коллекция возвращается как есть.
-        return ,$list
+        return ,@($list)
     }
     $h = @{}
     foreach ($p in $InputObject.PSObject.Properties) { $h[$p.Name] = ConvertTo-HashtableDeep $p.Value }

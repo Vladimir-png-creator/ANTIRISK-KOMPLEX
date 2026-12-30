@@ -128,6 +128,33 @@ function Build-ReportHtml {
         [void]$sb.AppendLine('<div class="note">Субъект не найден в ЕГРЮЛ либо проверка завершена до сбора реквизитов.</div>')
     }
 
+    # учредители (из карточки организации: ЕГРЮЛ / ЧЕККО)
+    if ($null -ne $subject) {
+        $fl = Get-Prop $subject 'founders'
+        if ($null -ne $fl) {
+            $flList = @($fl)
+            $hasFounders = $false
+            foreach ($f in $flList) { if ($null -ne $f) { $hasFounders = $true } }
+            if ($hasFounders) {
+                [void]$sb.AppendLine('<h3>Учредители</h3><table><tr><th>Учредитель</th><th style="width:14%">Тип</th><th style="width:22%">ИНН</th><th style="width:12%">Доля</th></tr>')
+                foreach ($f in $flList) {
+                    if ($null -eq $f) { continue }
+                    $ftype = [string](Get-Prop $f 'type')
+                    $fname = ''; $finn = ''
+                    if ($ftype -eq 'person') { $fname = [string](Get-Prop $f 'fio'); $finn = [string](Get-Prop $f 'inn') }
+                    else { $fname = [string](Get-Prop $f 'name'); $finn = [string](Get-Prop $f 'innLegal') }
+                    if (-not $fname) { continue }
+                    $share = Get-Prop $f 'share'
+                    $shareTxt = ''
+                    if ($null -ne $share -and [double]$share -gt 0) { $shareTxt = ([double]$share).ToString('0.##') + '%' }
+                    $typeTxt = 'физлицо'; if ($ftype -ne 'person') { $typeTxt = 'юрлицо' }
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f (Get-HtmlEncoded $fname), $typeTxt, (Get-HtmlEncoded $finn), $shareTxt))
+                }
+                [void]$sb.AppendLine('</table>')
+            }
+        }
+    }
+
     # связанные лица
     if ($Verdict.persons.Count -gt 0) {
         [void]$sb.AppendLine('<h3>Связанные физические лица</h3><table><tr><th>ФИО</th><th style="width:14%">Роль</th><th style="width:14%">Дата рождения</th><th style="width:12%">Зона</th><th style="width:14%">Балл</th></tr>')

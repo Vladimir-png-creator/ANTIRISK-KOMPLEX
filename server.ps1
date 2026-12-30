@@ -18,6 +18,7 @@ Set-Location $script:AppRoot
 . (Join-Path $script:AppRoot 'lib/statement_parser.ps1')
 . (Join-Path $script:AppRoot 'lib/multipart.ps1')
 . (Join-Path $script:AppRoot 'lib/sources.ps1')
+. (Join-Path $script:AppRoot 'lib/fallback_sources.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_le.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_person.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_statement.ps1')
@@ -30,6 +31,36 @@ Set-Location $script:AppRoot
 . (Join-Path $script:AppRoot 'web/pages.ps1')
 
 Initialize-Store
+
+# ---------- шаг «Уточнение данных»: незавершённые проверки ----------
+# Пока пользователь не ввёл даты рождения руководителя/учредителей, состояние
+# проверки (найденная организация и разобранная выписка) держим в памяти
+# процесса под случайным токеном. Записи старше часа зачищаются.
+$script:PendingChecks = @{}
+
+function Save-PendingCheck {
+    param([string]$Inn, $Resolved, $Statement)
+    $old = @()
+    foreach ($k in @($script:PendingChecks.Keys)) {
+        $it = $script:PendingChecks[$k]
+        if ($null -eq $it -or $null -eq $it.created -or ((Get-Date) - $it.created).TotalMinutes -gt 60) { $old += $k }
+    }
+    foreach ($k in $old) { $script:PendingChecks.Remove($k) }
+    $token = [guid]::NewGuid().ToString('N')
+    $script:PendingChecks[$token] = @{ inn = $Inn; resolved = $Resolved; statement = $Statement; created = (Get-Date) }
+    return $token
+}
+
+function Get-PendingCheck {
+    param([string]$Token)
+    if ($Token -and $script:PendingChecks.ContainsKey($Token)) { return $script:PendingChecks[$Token] }
+    return $null
+}
+
+function Remove-PendingCheck {
+    param([string]$Token)
+    if ($Token -and $script:PendingChecks.ContainsKey($Token)) { $script:PendingChecks.Remove($Token) }
+}
 
 $listener = New-Object System.Net.HttpListener
 $prefix = "http://localhost:$Port/"
@@ -216,7 +247,40 @@ try {
                         $withStmt = $true
                     }
 
-                    $r = Invoke-FullCheck -Inn $inn -WithStatement $withStmt -StatementObject $stmtObject
+                    # ---- шаг «Уточнение данных»: организация → ЕИО / учредители ----
+                    # Если у руководителя или учредителей нет даты рождения —
+                    # спрашиваем её (страница «Уточнение данных»), затем проверка
+                    # продолжается по POST /persons. Если все даты известны —
+                    # проверка идёт сразу, без лишнего шага.
+                    $preResolved = $null
+                    $askBirth = $false
+                    $personsPreview = @()
+                    try {
+                        $preResolved = Get-SubjectCompany -Inn $inn -Options @{}
+                        if ($null -ne $preResolved -and $preResolved.status -eq 'ok' -and $null -ne $preResolved.company) {
+                            $preCompany = Add-CompanyDefaults $preResolved.company
+                            $personsPreview = Get-CompanyPersonsList -Company $preCompany
+                            foreach ($pp in @($personsPreview)) {
+                                if ($null -ne $pp -and (-not $pp.birthKnown)) { $askBirth = $true }
+                            }
+                        }
+                    } catch { $preResolved = $null; $askBirth = $false }
+
+                    if ($askBirth) {
+                        $token = Save-PendingCheck -Inn $inn -Resolved $preResolved -Statement $stmtObject
+                        $subjName = ''
+                        $sSubj = $preResolved.company
+                        if ($null -ne $sSubj) {
+                            $subjName = [string](Get-Prop $sSubj 'shortName')
+                            if (-not $subjName) { $subjName = [string](Get-Prop $sSubj 'name') }
+                        }
+                        Send-Response -Context $context -Body (Build-PersonsFormPage -Token $token -Inn $inn -SubjectName $subjName -Persons $personsPreview -WithStatement ($null -ne $stmtObject))
+                        continue
+                    }
+
+                    $opts = @{}
+                    if ($null -ne $preResolved -and $preResolved -is [System.Collections.IDictionary]) { $opts['preResolved'] = $preResolved }
+                    $r = Invoke-FullCheck -Inn $inn -WithStatement $withStmt -StatementObject $stmtObject -Options $opts
                     if (-not $r.ok) {
                         Send-Response -Context $context -Body (Build-HomePage -Error $r.error)
                         continue
@@ -225,6 +289,67 @@ try {
                     continue
                 }
                 Send-Response -Context $context -Body (Build-HomePage)
+                continue
+            }
+
+            # ---- «Уточнение данных»: пользователь ввёл даты рождения (или пропустил) ----
+            if ($path -eq '/persons' -and $method -eq 'POST') {
+                $form = ConvertFrom-FormBody $bodyText
+                $token = [string]$form['token']
+                $pending = Get-PendingCheck -Token $token
+                if ($null -eq $pending) {
+                    Send-Response -Context $context -Body (Build-HomePage -Error 'Сессия уточнения данных устарела. Введите ИНН и повторите проверку.')
+                    continue
+                }
+                $inn = [string]$pending.inn
+                $skip = ($form['skip'] -eq '1' -or $form['skip'] -eq 'on')
+                $birthDates = @{}
+                if (-not $skip) {
+                    foreach ($fk in @($form.Keys)) {
+                        if ($fk -match '^birth_(\d+)$') {
+                            $idx = [int]$Matches[1]
+                            $raw = [string]$form[$fk]
+                            $pkey = [string]$form[('pkey_' + $idx)]
+                            if (-not $pkey -or [string]::IsNullOrWhiteSpace($raw)) { continue }
+                            $dt = ConvertTo-DateOrNull $raw
+                            if ($null -ne $dt) { $birthDates[$pkey] = $dt.ToString('yyyy-MM-dd') }
+                        }
+                    }
+                }
+                Remove-PendingCheck -Token $token
+                $opts = @{}
+                if ($pending.resolved -is [System.Collections.IDictionary]) { $opts['preResolved'] = $pending.resolved }
+                if ($birthDates.Count -gt 0) { $opts['birthDates'] = $birthDates }
+                $r = Invoke-FullCheck -Inn $inn -WithStatement ($null -ne $pending.statement) -StatementObject $pending.statement -Options $opts
+                if (-not $r.ok) {
+                    Send-Response -Context $context -Body (Build-HomePage -Error $r.error)
+                    continue
+                }
+                Send-Redirect -Context $context -Location ("/check?id=" + $r.check.checkId)
+                continue
+            }
+
+            # ---- перепроверка лица с указанной датой рождения (со страницы результата) ----
+            if ($path -eq '/recheck' -and $method -eq 'POST') {
+                $form = ConvertFrom-FormBody $bodyText
+                $inn = ([string]$form['inn']).Trim()
+                $pkey = [string]$form['personId']
+                $bd = ConvertTo-DateOrNull ([string]$form['birthDate'])
+                if (-not (Test-InnChecksum $inn)) {
+                    Send-Response -Context $context -Body (Build-HomePage -Error 'ИНН некорректен: не прошла контрольная сумма.')
+                    continue
+                }
+                $opts = @{}
+                if ($null -ne $bd -and $pkey) {
+                    $opts['birthDates'] = @{}
+                    $opts['birthDates'][$pkey] = $bd.ToString('yyyy-MM-dd')
+                }
+                $r = Invoke-FullCheck -Inn $inn -WithStatement $false -Options $opts
+                if (-not $r.ok) {
+                    Send-Response -Context $context -Body (Build-HomePage -Error $r.error)
+                    continue
+                }
+                Send-Redirect -Context $context -Location ("/check?id=" + $r.check.checkId)
                 continue
             }
 
@@ -296,9 +421,13 @@ try {
             if ($path -eq '/settings' -and $method -eq 'POST') {
                 $form = ConvertFrom-FormBody $bodyText
                 $s = Get-Settings
-                $s.keys['aggregator'] = [string]$form['aggregator']
-                $s.keys['fedresurs'] = [string]$form['fedresurs']
-                $s.keys['aml'] = [string]$form['aml']
+                if ($null -eq $s.keys) { $s['keys'] = @{} }
+                $s.keys['aggregator'] = ([string]$form['aggregator']).Trim()
+                $s.keys['fedresurs'] = ([string]$form['fedresurs']).Trim()
+                $s.keys['aml'] = ([string]$form['aml']).Trim()
+                $s.keys['checko'] = ([string]$form['checko']).Trim()
+                $s.keys['bankCheckupEmail'] = ([string]$form['bankCheckupEmail']).Trim()
+                $s.keys['bankCheckupPassword'] = [string]$form['bankCheckupPassword']
                 Save-Settings $s
                 Send-Response -Context $context -Body (Build-SettingsPage -Saved $true)
                 continue

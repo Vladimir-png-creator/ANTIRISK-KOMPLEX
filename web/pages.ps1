@@ -158,6 +158,66 @@ function Build-ErrorPage {
     return (Get-PageShell -Title 'Ошибка' -Content $content)
 }
 
+# Шаг «Уточнение данных»: организация уже определена, показаны ЕИО и учредители.
+# Для лиц без даты рождения — поля ввода; можно продолжить без дат.
+function Build-PersonsFormPage {
+    param(
+        [string]$Token = '',
+        [string]$Inn = '',
+        [string]$SubjectName = '',
+        [object[]]$Persons = @(),
+        [bool]$WithStatement = $false
+    )
+
+    $rows = ''
+    $i = 0
+    foreach ($p in @($Persons)) {
+        if ($null -eq $p) { continue }
+        $roleText = 'учредитель'
+        if ([string]$p.role -eq 'director') { $roleText = 'руководитель (ЕИО)' }
+        $bdCell = ''
+        if ($p.birthKnown -and $p.birthDate) {
+            $bdCell = '<b>' + (Get-HtmlEncoded ([string]$p.birthDate)) + '</b>'
+            if ($p.birthFromOpen) { $bdCell += '<div class="small">найдено по ФИО, требует подтверждения</div>' }
+            else { $bdCell += '<div class="small">уже известна</div>' }
+        } else {
+            $bdCell = '<input type="date" name="birth_' + $i + '" value="" style="padding:5px 6px;font-size:13px">' +
+                      '<input type="hidden" name="pkey_' + $i + '" value="' + (Get-HtmlEncoded ([string]$p.key)) + '">'
+        }
+        $rows += '<tr><td>' + (Get-HtmlEncoded ([string]$p.fio)) + '</td><td>' + $roleText + '</td><td>' + (Get-HtmlEncoded ([string]$p.inn)) + '</td><td>' + $bdCell + '</td></tr>'
+        $i++
+    }
+
+    $subjHtml = ''
+    if ($SubjectName -or $Inn) {
+        $subjHtml = '<div class="small" style="margin-bottom:10px">Организация: <b>' + (Get-HtmlEncoded $SubjectName) + '</b> · ИНН ' + (Get-HtmlEncoded $Inn) + '</div>'
+    }
+    $stmtNote = ''
+    if ($WithStatement) { $stmtNote = '<div class="note">Выписка приложена — она будет учтена в итоговом отчёте.</div>' }
+
+    $content = @"
+<div class="card">
+  <h2 style="margin-top:0">Уточнение данных для проверки</h2>
+  $subjHtml
+  <p class="muted">Организация определена, найдены связанные лица. Для полной проверки (перечень 115-ФЗ, реестр дисквалифицированных) нужна дата рождения. Если даты нет под рукой — нажмите «Продолжить без дат»: эти проверки будут помечены «не проверено».</p>
+  $stmtNote
+  <form method="post" action="/persons">
+    <input type="hidden" name="token" value="$([System.Net.WebUtility]::HtmlEncode($Token))">
+    <table>
+      <tr><th>ФИО</th><th style="width:22%">Роль</th><th style="width:20%">ИНН</th><th style="width:32%">Дата рождения</th></tr>
+      $rows
+    </table>
+    <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+      <button type="submit" class="btn-primary" style="width:auto">Продолжить проверку</button>
+      <button type="submit" name="skip" value="1" class="btn btn-ghost">Продолжить без дат</button>
+    </div>
+  </form>
+  <p class="legal-back"><a class="btn btn-ghost btn-sm" href="/">На главную</a></p>
+</div>
+"@
+    return (Get-PageShell -Title 'Уточнение данных' -Content $content)
+}
+
 function Get-ZoneClass {
     param([string]$Zone)
     switch ($Zone) {
@@ -252,13 +312,54 @@ function Build-CheckPage {
             $roleText = $p.role
             if ($p.role -eq 'director') { $roleText = 'руководитель' }
             elseif ($p.role -eq 'founder') { $roleText = 'учредитель' }
-            $bd = $p.birthDate
-            if (-not $bd) { $bd = '—' }
+            $bdRaw = [string]$p.birthDate
+            $bdCell = ''
+            if ($bdRaw) {
+                $bdCell = [System.Net.WebUtility]::HtmlEncode($bdRaw)
+            } else {
+                # даты рождения нет — можно указать и перепроверить (POST /recheck)
+                $pidVal = [string]$p.personId
+                if (-not $pidVal) {
+                    if ($p.inn) { $pidVal = 'INN:' + [string]$p.inn }
+                    else { $pidVal = 'P:' + (Get-Sha256 ([string]$p.fio)).Substring(0,12) }
+                }
+                $bdCell = '<form method="post" action="/recheck" style="margin:0;display:flex;gap:6px;align-items:center">' +
+                          '<input type="hidden" name="inn" value="' + (Get-HtmlEncoded $inn) + '">' +
+                          '<input type="hidden" name="personId" value="' + (Get-HtmlEncoded $pidVal) + '">' +
+                          '<input type="date" name="birthDate" required style="padding:3px 5px;font-size:12px">' +
+                          '<button type="submit" class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:12px">Проверить</button>' +
+                          '</form>'
+            }
             $badge = ''
             if ($pZone -ne '—') { $badge = '<span class="badge ' + $pClass + '">' + (Get-HtmlEncoded $pZone) + '</span>' }
-            $rows += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($p.fio))</td><td>$roleText</td><td>$([System.Net.WebUtility]::HtmlEncode($bd))</td><td>$pScore</td><td>$badge</td></tr>"
+            $rows += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($p.fio))</td><td>$roleText</td><td>$bdCell</td><td>$pScore</td><td>$badge</td></tr>"
         }
         $personsBlock = "<div class=`"card`"><h3 style=`"margin-top:0`">Связанные физические лица</h3><table><tr><th>ФИО</th><th style=`"width:16%`">Роль</th><th style=`"width:16%`">Дата рождения</th><th style=`"width:10%`">Балл</th><th style=`"width:18%`">Зона</th></tr>$rows</table></div>"
+    }
+
+    # ---------- учредители (из карточки организации: ЕГРЮЛ / ЧЕККО) ----------
+    $foundersBlock = ''
+    $foundersList = @()
+    if ($null -ne $v.subject) {
+        $fl = Get-Prop $v.subject 'founders'
+        if ($null -ne $fl) { $foundersList = @($fl) }
+    }
+    $frows = ''
+    foreach ($f in $foundersList) {
+        if ($null -eq $f) { continue }
+        $ftype = [string](Get-Prop $f 'type')
+        $fname = ''; $finn = ''
+        if ($ftype -eq 'person') { $fname = [string](Get-Prop $f 'fio'); $finn = [string](Get-Prop $f 'inn') }
+        else { $fname = [string](Get-Prop $f 'name'); $finn = [string](Get-Prop $f 'innLegal') }
+        if (-not $fname) { continue }
+        $share = Get-Prop $f 'share'
+        $shareTxt = ''
+        if ($null -ne $share -and [double]$share -gt 0) { $shareTxt = ([double]$share).ToString('0.##') + '%' }
+        $typeTxt = 'физлицо'; if ($ftype -ne 'person') { $typeTxt = 'юрлицо' }
+        $frows += '<tr><td>' + (Get-HtmlEncoded $fname) + '</td><td>' + $typeTxt + '</td><td>' + (Get-HtmlEncoded $finn) + '</td><td>' + $shareTxt + '</td></tr>'
+    }
+    if ($frows) {
+        $foundersBlock = '<div class="card"><h3 style="margin-top:0">Учредители</h3><table><tr><th>Учредитель</th><th style="width:12%">Тип</th><th style="width:22%">ИНН</th><th style="width:10%">Доля</th></tr>' + $frows + '</table></div>'
     }
 
     # ---------- сработавшие индикаторы ----------
@@ -361,16 +462,16 @@ function Build-CheckPage {
     # ---------- кнопки ----------
     $buttons = @"
 <div class="card">
-  <a class="btn btn-orange" href="/report?id=$($v.checkId)">Открыть отчёт</a>
-  <a class="btn btn-ghost" href="/report.pdf?id=$($v.checkId)">Скачать PDF</a>
-  <a class="btn btn-ghost" href="/report.json?id=$($v.checkId)">JSON</a>
+  <a class="btn btn-orange" href="/report.pdf?id=$($v.checkId)">Скачать PDF</a>
   <a class="btn btn-ghost" href="/">Новая проверка</a>
   <div class="small" style="margin-top:12px">Хеш снимка фактов: <code>$($v.evidenceHash.Substring(0,24))…</code></div>
 </div>
 "@
 
-    $content = $steps + $head + $stopsBlock + $personsBlock + $firedBlock + $cleanBlock + $stmtBlock + $coverageBlock + $adviceBlock + $buttons
-    return (Get-PageShell -Title 'Результат проверки' -Content $content)
+    # WEB-отчёт: шапка организации + вердикт + связанные лица + индикаторы и т.д.
+    # Верхние плашки (навигация и шаги 1–4) на странице отчёта не показываем.
+    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $firedBlock + $cleanBlock + $stmtBlock + $coverageBlock + $adviceBlock + $buttons
+    return (Get-PageShell -Title 'Результат проверки' -Content $content -HideNav $true)
 }
 
 function Build-HistoryPage {
@@ -410,10 +511,16 @@ function Build-SettingsPage {
     $agg = ''
     $fed = ''
     $aml = ''
+    $checko = ''
+    $bcEmail = ''
+    $bcPass = ''
     if ($null -ne $s.keys) {
         if ($s.keys['aggregator']) { $agg = [string]$s.keys['aggregator'] }
         if ($s.keys['fedresurs']) { $fed = [string]$s.keys['fedresurs'] }
         if ($s.keys['aml']) { $aml = [string]$s.keys['aml'] }
+        if ($s.keys['checko']) { $checko = [string]$s.keys['checko'] }
+        if ($s.keys['bankCheckupEmail']) { $bcEmail = [string]$s.keys['bankCheckupEmail'] }
+        if ($s.keys['bankCheckupPassword']) { $bcPass = [string]$s.keys['bankCheckupPassword'] }
     }
     $savedHtml = ''
     if ($Saved) { $savedHtml = '<div class="ok">Настройки сохранены.</div>' }
@@ -424,15 +531,24 @@ function Build-SettingsPage {
   <p class="muted">Ключи хранятся локально в файле data/settings.json и не попадают в отчёты и журналы.</p>
   $savedHtml
   <form method="post" action="/settings">
+    <h3 style="margin-top:14px">Основные API-ключи</h3>
     <label for="aggregator">Ключ агрегатора (ФССП, арбитраж, суды)</label>
     <input type="text" id="aggregator" name="aggregator" placeholder="не задан" value="$([System.Net.WebUtility]::HtmlEncode($agg))">
     <label for="fedresurs">Ключ ЕФРСБ (прод-контур)</label>
     <input type="text" id="fedresurs" name="fedresurs" placeholder="не задан" value="$([System.Net.WebUtility]::HtmlEncode($fed))">
     <label for="aml">Ключ перечней 115-ФЗ</label>
     <input type="text" id="aml" name="aml" placeholder="не задан" value="$([System.Net.WebUtility]::HtmlEncode($aml))">
+    <h3 style="margin-top:24px">Дополнительные источники</h3>
+    <p class="muted">Если задан ключ ЧЕККО — карточка организации (руководитель, учредители, массовость) берётся из ЧЕККО; если заданы логин и пароль bank-checkup.com — оттуда берутся ЕФРСБ/банкротство, арбитраж и ФССП. Основной контур (агрегатор) в сборке пока не подключён.</p>
+    <label for="checko">Ключ API ЧЕККО (api.checko.ru)</label>
+    <input type="text" id="checko" name="checko" placeholder="не задан" value="$([System.Net.WebUtility]::HtmlEncode($checko))">
+    <label for="bankCheckupEmail">bank-checkup.com — логин (email)</label>
+    <input type="text" id="bankCheckupEmail" name="bankCheckupEmail" placeholder="не задан" value="$([System.Net.WebUtility]::HtmlEncode($bcEmail))">
+    <label for="bankCheckupPassword">bank-checkup.com — пароль</label>
+    <input type="password" id="bankCheckupPassword" name="bankCheckupPassword" placeholder="не задан" value="$([System.Net.WebUtility]::HtmlEncode($bcPass))" autocomplete="off">
     <div style="margin-top:18px"><button type="submit">Сохранить</button></div>
   </form>
-  <div class="note" style="margin-top:16px"><b>Как это работает.</b> При заданном ключе агрегатора проверки ФССП и арбитража выполняются через API. Если ключ не задан, эти проверки помечаются как «не проверено» и влияют на покрытие.</div>
+  <div class="note" style="margin-top:16px"><b>Как это работает.</b> При заданном ключе ЧЕККО карточка организации (реквизиты, руководитель, учредители, недостоверность, массовость) берётся из ЧЕККО; при заданных логине и пароле bank-checkup.com — ЕФРСБ и банкротство, арбитраж, ФССП. Основные ключи (агрегатор, ЕФРСБ, 115-ФЗ) зарезервированы под основной контур, пока он не подключён. Если ключи дополнительных источников не заданы — используется открытый ЕГРЮЛ (только реквизиты), остальные блоки помечаются «не проверено» и влияют на покрытие.</div>
   <p class="legal-back"><a class="btn btn-ghost btn-sm" href="/">На главную</a></p>
 </div>
 "@

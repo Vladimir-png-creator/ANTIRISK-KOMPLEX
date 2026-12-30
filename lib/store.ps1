@@ -27,6 +27,9 @@ function Initialize-Store {
                 aggregator = ''
                 fedresurs  = ''
                 aml        = ''
+                checko     = ''
+                bankCheckupEmail = ''
+                bankCheckupPassword = ''
             }
             storage = @{
                 personDays = 1825
@@ -49,15 +52,24 @@ function Save-Settings {
 
 # ---------- проверки ----------
 
+# Кэш распарсенного журнала в памяти процесса: чтение и ConvertTo-HashtableDeep
+# журнала в несколько мегабайт занимают десятки секунд и вызываются на каждом
+# шаге проверки. Кэш обновляется при записи (Save-Checks) и сбрасывается при
+# старте процесса.
+$script:ChecksCache = $null
+
 function Get-Checks {
+    if ($null -ne $script:ChecksCache) { return $script:ChecksCache }
     $f = Read-JsonFile (Get-DataPath 'checks.json')
-    if ($null -eq $f) { return @{ items = @(); counter = 0 } }
-    return (ConvertTo-HashtableDeep $f)
+    if ($null -eq $f) { $script:ChecksCache = @{ items = @(); counter = 0 } }
+    else { $script:ChecksCache = ConvertTo-HashtableDeep $f }
+    return $script:ChecksCache
 }
 
 function Save-Checks {
     param($Store)
     Write-JsonFile (Get-DataPath 'checks.json') $Store
+    $script:ChecksCache = $Store
 }
 
 function Get-Check {

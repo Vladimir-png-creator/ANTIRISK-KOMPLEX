@@ -10,6 +10,7 @@ Set-Location $script:AppRoot
 . (Join-Path $script:AppRoot 'lib/scoring.ps1')
 . (Join-Path $script:AppRoot 'lib/egrul.ps1')
 . (Join-Path $script:AppRoot 'lib/sources.ps1')
+. (Join-Path $script:AppRoot 'lib/fallback_sources.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_le.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_person.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_statement.ps1')
@@ -211,14 +212,18 @@ Assert-Case 'TC-20' 'Дата рождения определяется по Ф�
 
 # ---------------- TC-22: источник недоступен — не стоп ----------------
 # Недоступность ЕГРЮЛ не должна превращаться в «субъект не найден».
-# Подменяем коннектор на время проверки.
+# Подменяем оба источника карточки (ЧЕККО и ЕГРЮЛ) на время проверки —
+# иначе при заданных ключах ЧЕККО сработал бы живой дополнительный источник.
 $origEgrul = ${function:Find-EgrulCompany}
+$origExtra22 = ${function:Get-AdditionalCompanySource}
 function Find-EgrulCompany {
     param([string]$Inn, [int]$TimeoutSec = 20)
     return @{ status = 'unavailable'; company = $null; reason = 'Имитация недоступности источника' }
 }
+function Get-AdditionalCompanySource { param([string]$Inn) return $null }
 $r22 = Invoke-FullCheck -Inn '7736059990' -WithStatement $false -Options @{ sourceMode = 'live' }
 Set-Item -Path function:Find-EgrulCompany -Value $origEgrul
+Set-Item -Path function:Get-AdditionalCompanySource -Value $origExtra22
 $v22 = $r22.verdict
 $ok = (@($v22.stopFactors).Count -eq 0) -and ($v22.zone -ne 'stop') -and (@($v22.notChecked).Count -gt 0)
 Assert-Case 'TC-22' 'Недоступность источника не даёт стоп S-08' $ok ("зона=" + $v22.zone + ", стопов=" + @($v22.stopFactors).Count + ", не проверено=" + @($v22.notChecked).Count)
@@ -320,6 +325,103 @@ if (Test-Path -LiteralPath $p33) {
 } else {
     Write-Host "[SKIP] TC-33 образец reportlab-PDF не найден" -ForegroundColor DarkYellow
 }
+
+# ---------------- TC-34: ЧЕККО — карточка организации в структуру платформы ----------------
+# Синтетический ответ повторяет реальную структуру api.checko.ru/v2/company
+# (снята зондом), сеть не используется.
+$origChecko = ${function:Invoke-Checko}
+function Invoke-Checko {
+    param([Parameter(Mandatory)][string]$Method, [hashtable]$Params = @{})
+    if ($Method -ne 'company') { return $null }
+    return @{
+        'ОГРН' = '1027700132195'; 'ИНН' = '7707083893'; 'КПП' = '773601001'
+        'НаимСокр' = 'ООО "НЕВСКИЙ"'; 'НаимПолн' = 'ООО "НЕВСКИЙ" (полное)'
+        'ДатаРег' = '1991-06-20'
+        'Статус' = @{ 'Код' = '002'; 'Наим' = 'Не действует' }
+        'ЮрАдрес' = @{ 'АдресРФ' = 'г. Санкт-Петербург, ул. Восстания, д. 18'; 'Недост' = $false; 'МассАдрес' = @('1027700057428') }
+        'ОКВЭД' = @{ 'Код' = '64.19'; 'Наим' = 'Денежное посредничество прочее' }
+        'УстКап' = @{ 'Сумма' = 10000 }
+        'СЧР' = '5'
+        'Руковод' = @( @{ 'ФИО' = 'Тыщенко Павел Батырбекович'; 'ИНН' = '781130470489'; 'Недост' = $false; 'МассРуковод' = $false; 'СвязРуковод' = @('1159102031230') } )
+        'Учред' = @{ 'ФЛ' = @( @{ 'ФИО' = 'Греф Герман Оскарович'; 'ИНН' = '770303580308'; 'Доля' = @{ 'Процент' = 100 } } ); 'РосОрг' = @(); 'ИнОрг' = @() }
+        'НедобПост' = $false; 'МассРуковод' = $false; 'МассУчред' = $false
+        'ЕФРСБ' = @()
+    }
+}
+$c34 = Get-CheckoCompanyCard -Inn '7707083893'
+Set-Item -Path function:Invoke-Checko -Value $origChecko
+$ok = ($null -ne $c34) -and ($c34.status -eq 'LIQUIDATED') -and ($c34.director.fio -eq 'Тыщенко Павел Батырбекович') -and (@($c34.founders).Count -eq 1) -and ($c34.founders[0].fio -eq 'Греф Герман Оскарович') -and ([double]$c34.founders[0].share -eq 100) -and ($c34.addressMass -eq 1) -and ($c34.massDirector -eq 2) -and ($c34.hasFedresurs -eq $true) -and ($c34.partial -eq $true)
+Assert-Case 'TC-34' 'ЧЕККО: карточка организации маппится в структуру платформы' $ok ("статус=" + $c34.status + ", директор=" + $c34.director.fio + ", учредителей=" + @($c34.founders).Count + ", массаДиректор=" + $c34.massDirector)
+
+# ---------------- TC-35: bank-checkup — банкротство и намерение должника ----------------
+$company35 = @{ fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' }; hasFedresurs = $false }
+$reg35 = @{
+    bankruptcy = @{ total = 1; items = @( @{ date = '2026-10-01'; title = 'Введено наблюдение'; caseNumber = 'А40-12345/2026' } ) }
+    fedresurs = @{ total = 3; items = @(
+        @{ date = '2026-12-30'; kindCode = 'CreditorIntentionGoToCourt'; title = 'Намерение кредитора обратиться в суд с заявлением о банкротстве'; publishedBySubject = $true },
+        @{ date = '2026-12-29'; kindCode = 'DebtorIntentionGoToCourt'; title = 'Намерение должника обратиться в суд с заявлением о банкротстве'; publishedBySubject = $false }
+    ) }
+    legalCases = @{ total = 7; totalClaim = 1234567 }
+    enforcements = @{ total = 2; totalDebt = 555000; items = @() }
+}
+$m35 = Merge-BankCheckupRegistry -Company $company35 -Registry $reg35
+$ok = $m35.ok -and $company35.fedresurs.bankruptcy -and ($company35.fedresurs.caseNumber -eq 'А40-12345/2026') -and (-not $company35.fedresurs.intent) -and $company35.hasFedresurs -and ($m35.legalCases -eq 7) -and ($m35.enforcements -eq 2)
+Assert-Case 'TC-35' 'bank-checkup: банкротство из реестра, намерение только должника' $ok ("банкротство=" + $company35.fedresurs.bankruptcy + ", намерение=" + $company35.fedresurs.intent + ", дело=" + $company35.fedresurs.caseNumber)
+
+$company35b = @{ fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' } }
+$reg35b = @{ fedresurs = @{ total = 1; items = @( @{ date = '2026-12-01'; kindCode = 'DebtorIntentionGoToCourt'; title = 'Намерение должника обратиться в суд с заявлением о банкротстве'; publishedBySubject = $true } ) } }
+$m35b = Merge-BankCheckupRegistry -Company $company35b -Registry $reg35b
+Assert-Case 'TC-35b' 'bank-checkup: намерение должника (publishedBySubject=true) зажигает IB-20' ($company35b.fedresurs.intent -eq $true) ("intent=" + $company35b.fedresurs.intent)
+
+# ---------------- TC-36: маршрутизация дополнительных источников ----------------
+# Ключ ЧЕККО включает ЧЕККО (ключ агрегатора не отключает его — основной контур
+# в сборке не подключён); без ключа ЧЕККО источник выключен.
+$origApiKey = ${function:Get-ApiKey}
+function Get-ApiKey { param([string]$Name) if ($Name -eq 'checko') { return 'test-checko-key' } return '' }
+$route1 = Test-UseCheckoForCompany
+function Get-ApiKey { param([string]$Name) if ($Name -eq 'checko') { return 'test-checko-key' }; if ($Name -eq 'aggregator') { return 'test-agg-key' }; return '' }
+$route2 = Test-UseCheckoForCompany
+function Get-ApiKey { param([string]$Name) if ($Name -eq 'aggregator') { return 'test-agg-key' }; return '' }
+$route3 = Test-UseCheckoForCompany
+Set-Item -Path function:Get-ApiKey -Value $origApiKey
+Assert-Case 'TC-36' 'Источник ЧЕККО работает при ключе ЧЕККО (ключ агрегатора не отключает его)' ($route1 -and $route2 -and (-not $route3)) ("ключ ЧЕККО=" + $route1 + ", ЧЕККО+агрегатор=" + $route2 + ", только агрегатор=" + $route3)
+
+# ---------------- TC-37: дата рождения из шага «Уточнение данных» ----------------
+# Синтетическая карточка: у руководителя (он же учредитель) нет даты рождения;
+# передаём дату через Options['birthDates'] — лицо должно получить полную проверку.
+$synth37 = @{
+    inn = '7701234560'; ogrn = '1157746012345'; kpp = '770101001'
+    name = 'ООО «Тест-Уточнение»'; shortName = 'Тест-Уточнение'
+    status = 'ACTIVE'; statusText = 'Действующая'; registrationDate = '2015-03-17'
+    address = 'г. Москва'; addressMass = 0; okved = '49.41'; okvedName = 'Перевозки'
+    charterCapital = 10000; employees = 5
+    director = @{ fio = 'Тестов Тест Тестович'; inn = '770100112233'; birthDate = ''; share = 0 }
+    founders = @( @{ fio = 'Тестов Тест Тестович'; inn = '770100112233'; birthDate = ''; share = 100; type = 'person' } )
+    invalidEntries = @(); liquidation = $false; massDirector = 1; massFounder = 0; phoneCount = 0
+    financials = @{}
+    tax = @{ burden = 0; industryBurden = 0; vatShare = 0; avgSalary = 0; industrySalary = 0; regime = ''; lastReportYear = 0 }
+    fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' }
+    partial = $true
+}
+$pre37 = @{ status = 'ok'; company = $synth37; reason = ''; mode = 'live' }
+$r37 = Invoke-FullCheck -Inn '7701234560' -WithStatement $false -Options @{ preResolved = $pre37; birthDates = @{ 'INN:770100112233' = '1980-01-02' } }
+$p37 = @($r37.verdict.persons) | Select-Object -First 1
+$fact37 = @($r37.check.facts) | Where-Object { $_.code -eq 'P.BIRTHDATE' } | Select-Object -Last 1
+$ok = ($null -ne $p37) -and ($p37.birthDate -eq '1980-01-02') -and ($p37.birthKnown -eq $true) -and ($p37.amlStatus -eq 'clear') -and ($null -ne $fact37) -and ($fact37.source -eq 'Указано пользователем')
+Assert-Case 'TC-37' 'Дата рождения из формы «Уточнение данных» даёт полную проверку лица' $ok ("ДР=" + $p37.birthDate + ", aml=" + $p37.amlStatus + ", источник факта=" + $fact37.source)
+
+# ---------------- TC-38: шаг «Уточнение данных» — список лиц организации ----------------
+$comp38 = @{
+    director = @{ fio = 'Добрынин Сергей Анатольевич'; inn = '366219106125'; birthDate = '' }
+    founders = @(
+        @{ fio = 'Неволько Евгений Владимирович'; inn = '362903728190'; birthDate = ''; type = 'person'; share = 100 },
+        @{ fio = ''; inn = ''; birthDate = ''; type = 'legal'; name = 'ООО «Учредитель»'; innLegal = '7701004455'; share = 0 }
+    )
+}
+$pl38 = Get-CompanyPersonsList -Company $comp38
+$miss38 = @($pl38 | Where-Object { -not $_.birthKnown }).Count
+$ok = (@($pl38).Count -eq 2) -and ($miss38 -eq 2) -and ($pl38[0].role -eq 'director') -and ($pl38[1].role -eq 'founder') -and ($pl38[0].key -eq 'INN:366219106125')
+Assert-Case 'TC-38' 'Шаг уточнения: в списке лиц руководитель и учредители-физлица без дат рождения' $ok ("лиц=" + @($pl38).Count + ", без ДР=" + $miss38)
 
 # ---------------- итог ----------------
 Write-Host ""

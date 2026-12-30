@@ -1,7 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 # CSS и общие элементы интерфейса (в стиле «АНТИРИСК ДЛЯ РАБОТЫ»).
 
-$script:AppVersion = '2.0.0'
+$script:AppVersion = '2.1.0'
 $script:UpdateRepo = 'Vladimir-png-creator/ANTIRISK-KOMPLEX'
 $script:UpdateApiUrl = 'https://api.github.com/repos/' + $script:UpdateRepo + '/releases/latest'
 $script:UpdateReleasesUrl = 'https://github.com/' + $script:UpdateRepo + '/releases'
@@ -134,9 +134,17 @@ th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#486076;fo
 }
 
 function Get-PageShell {
-    param([string]$Title, [string]$Content, [string]$Active = '')
+    param([string]$Title, [string]$Content, [string]$Active = '', [bool]$HideNav = $false)
 
     $ver = Get-HtmlEncoded ([string]$script:AppVersion)
+
+    # На странице WEB-отчёта верхние кнопки навигации скрываются (HideNav = $true)
+    $navHtml = '  <nav class="top-nav">' + "`r`n" +
+               '    <a class="update-btn" href="/history">Журнал проверок</a>' + "`r`n" +
+               '    <a class="update-btn" href="/settings">Настройки и ключи</a>' + "`r`n" +
+               '    <a class="update-btn shutdown-btn" href="#" id="shutdownLink">Завершить работу</a>' + "`r`n" +
+               '  </nav>'
+    if ($HideNav) { $navHtml = '' }
 
     return @"
 <!DOCTYPE html>
@@ -145,11 +153,7 @@ function Get-PageShell {
 <link rel="stylesheet" href="/static/style.css?v=4">
 </head><body>
 <header class="header">
-  <nav class="top-nav">
-    <a class="update-btn" href="/history">Журнал проверок</a>
-    <a class="update-btn" href="/settings">Настройки и ключи</a>
-    <a class="update-btn shutdown-btn" href="#" id="shutdownLink">Завершить работу</a>
-  </nav>
+$navHtml
   <div class="logo">
     <svg class="icon" width="104" height="116" viewBox="0 0 72 82" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs><linearGradient id="sg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2E5C8A"/><stop offset="100%" stop-color="#1B3A5C"/></linearGradient></defs>
