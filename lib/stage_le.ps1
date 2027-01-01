@@ -270,35 +270,88 @@ function Invoke-StageLe {
     }
 
     # ---------- дополнительные источники: ЕФРСБ/банкротство, арбитраж, ФССП ----------
-    # bank-checkup включается, когда основной ключ ЕФРСБ не задан, а логин/пароль
-    # bank-checkup указаны в «Настройки и ключи».
-    if ($sourceMode -ne 'demo' -and (Test-UseBankCheckupForFedresurs)) {
-        $regData = $null
-        try { $regData = Get-BankCheckupRegistry -Inn $inn } catch { $regData = $null }
-        if ($null -ne $regData) {
-            $bc = Merge-BankCheckupRegistry -Company $company -Registry $regData
-            if ($bc.ok) {
-                $bkText = 'нет'
-                if ($company.fedresurs.bankruptcy) { $bkText = 'да' }
-                $defCnt = 0; $defSum = 0.0; $defActive = 0
-                if ($null -ne $bc.arbitration) {
-                    $defCnt = [int]$bc.arbitration.defendantCount
-                    $defSum = [double]$bc.arbitration.defendantSum
-                    $defActive = [int]$bc.arbitration.defendantActive
-                }
-                Add-Log $Check 'le.bankCheckup' ("bank-checkup: ЕФРСБ проверен, банкротство — " + $bkText + "; арбитражных дел: " + $bc.legalCases + " (в качестве ответчика: " + $defCnt + "); исполнительных производств: " + $bc.enforcements) | Out-Null
-                if ($bc.legalCases -gt 0) {
-                    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'ARBITRAZH.TOTAL' -Value $bc.legalCases -Unit 'дел' -Source 'bank-checkup' -Conf 0.9 -Note ('сумма исков: ' + (Format-Num ([double]$bc.legalCasesSum) 0) + ' ₽')) | Out-Null
-                }
-                if ($defCnt -gt 0) {
-                    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'ARBITRAZH.DEFENDANT' -Value $defCnt -Unit 'дел' -Source 'bank-checkup' -Conf 0.9 -Note ('сумма требований как ответчика: ' + (Format-Num $defSum 0) + ' ₽; в производстве: ' + $defActive)) | Out-Null
-                }
-                if ($bc.enforcements -gt 0) {
-                    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'FSSP.TOTAL' -Value $bc.enforcements -Unit 'произв.' -Source 'bank-checkup' -Conf 0.9 -Note ('задолженность: ' + (Format-Num ([double]$bc.enforcementsDebt) 0) + ' ₽')) | Out-Null
-                }
+    # Основной путь — агрегатор API-ASSIST (ключ «агрегатор» в «Настройки и ключи»):
+    # арбитраж (kad.arbitr), ЕФРСБ (bankrot.fedresurs), ФССП (fssprus.ru).
+    # Гибрид: если bank-checkup настроен (логин/пароль), он дополнительно опрашивается
+    # на то, чего нет у агрегатора, — намерение должника (IB-20) и текст исхода
+    # арбитражных дел; разделы, которые агрегатор не отдал (или его ключ не задан),
+    # bank-checkup закрывает целиком (запасной путь).
+    if ($sourceMode -ne 'demo') {
+        $aggInfo = $null
+        if (Test-ApiKeyConfigured 'aggregator') {
+            try { $aggInfo = Invoke-AggregatorSources -Company $company -Inn $inn } catch { $aggInfo = $null }
+            if ($null -ne $aggInfo -and $aggInfo.ok) {
+                $aggParts = @()
+                if ($aggInfo.arbOk) { $aggParts += 'арбитраж' }
+                if ($aggInfo.enfOk) { $aggParts += 'ФССП' }
+                if ($aggInfo.fedOk) { $aggParts += 'ЕФРСБ' }
+                Add-Log $Check 'le.aggregator' ('API-ASSIST (агрегатор): получены разделы — ' + ($aggParts -join ', ')) | Out-Null
+            } else {
+                Add-Log $Check 'le.aggregator' 'API-ASSIST (агрегатор): данные не получены (сервис не ответил или ключ не принят)' | Out-Null
             }
-        } else {
-            Add-Log $Check 'le.bankCheckup' 'bank-checkup: данные не получены (сервис не ответил или учётные данные не приняты)' | Out-Null
+        }
+        if (Test-UseBankCheckupForFedresurs) {
+            $regData = $null
+            try { $regData = Get-BankCheckupRegistry -Inn $inn } catch { $regData = $null }
+            if ($null -ne $regData) {
+                $tmpCompany = @{ fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' } }
+                $bc = Merge-BankCheckupRegistry -Company $tmpCompany -Registry $regData
+                if ($bc.ok) {
+                    # 1) запасной путь: разделы, которых не дал агрегатор, — целиком из bank-checkup
+                    $fbParts = @()
+                    if ($null -eq $aggInfo -or -not $aggInfo.arbOk) {
+                        if ($null -ne (Get-Prop $tmpCompany 'legalCases')) { $company['legalCases'] = $tmpCompany['legalCases']; $fbParts += 'арбитраж' }
+                    }
+                    if ($null -eq $aggInfo -or -not $aggInfo.enfOk) {
+                        if ($null -ne (Get-Prop $tmpCompany 'enforcements')) { $company['enforcements'] = $tmpCompany['enforcements']; $fbParts += 'ФССП' }
+                    }
+                    if ($null -eq $aggInfo -or -not $aggInfo.fedOk) {
+                        $company['fedresurs'] = $tmpCompany['fedresurs']
+                        $company['hasFedresurs'] = $true
+                        $fbParts += 'ЕФРСБ'
+                    }
+                    if ($fbParts.Count -gt 0) {
+                        Add-Log $Check 'le.bankCheckup' ('bank-checkup (запасной путь): разделы — ' + ($fbParts -join ', ')) | Out-Null
+                    }
+                    # 2) гибрид: добор к разделам агрегатора — намерение (IB-20) и исход арбитража
+                    $enr = Merge-BankCheckupEnrich -Company $company -BankLegalCases (Get-Prop $tmpCompany 'legalCases') -BankFedresurs (Get-Prop $tmpCompany 'fedresurs')
+                    $enrParts = @()
+                    if ($enr.intent) { $enrParts += 'намерение должника (IB-20)' }
+                    if ($enr.bankruptcy) { $enrParts += 'банкротство из реестра' }
+                    if ($enr.outcomeFilled -gt 0) { $enrParts += ('исход арбитража: ' + $enr.outcomeFilled + ' дел') }
+                    if ($enrParts.Count -gt 0) {
+                        Add-Log $Check 'le.bankCheckup' ('bank-checkup (добор к агрегатору): ' + ($enrParts -join ', ')) | Out-Null
+                    } elseif ($fbParts.Count -eq 0) {
+                        Add-Log $Check 'le.bankCheckup' 'bank-checkup (добор к агрегатору): новых данных нет' | Out-Null
+                    }
+                }
+            } else {
+                Add-Log $Check 'le.bankCheckup' 'bank-checkup: данные не получены (сервис не ответил или учётные данные не приняты)' | Out-Null
+            }
+        }
+
+        # факты по арбитражу и ФССП — из итоговых данных (агрегатор или bank-checkup)
+        $arbFinal = Get-Prop $company 'legalCases'
+        if ($null -ne $arbFinal -and [bool](Get-Prop $arbFinal 'checked')) {
+            $arbSrc = [string](Get-Prop $arbFinal 'source')
+            if (-not $arbSrc) { $arbSrc = 'bank-checkup' }
+            $arbTotal = [int](Get-Prop $arbFinal 'total')
+            if ($arbTotal -gt 0) {
+                Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'ARBITRAZH.TOTAL' -Value $arbTotal -Unit 'дел' -Source $arbSrc -Conf 0.9 -Note ('сумма исков: ' + (Format-Num ([double](Get-Prop $arbFinal 'totalClaim')) 0) + ' ₽')) | Out-Null
+            }
+            $defCntF = [int](Get-Prop $arbFinal 'defendantCount')
+            if ($defCntF -gt 0) {
+                Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'ARBITRAZH.DEFENDANT' -Value $defCntF -Unit 'дел' -Source $arbSrc -Conf 0.9 -Note ('сумма требований как ответчика: ' + (Format-Num ([double](Get-Prop $arbFinal 'defendantSum')) 0) + ' ₽; в производстве: ' + [int](Get-Prop $arbFinal 'defendantActive'))) | Out-Null
+            }
+        }
+        $enfFinal = Get-Prop $company 'enforcements'
+        if ($null -ne $enfFinal -and [bool](Get-Prop $enfFinal 'checked')) {
+            $enfTotal = [int](Get-Prop $enfFinal 'total')
+            if ($enfTotal -gt 0) {
+                $enfSrc = [string](Get-Prop $enfFinal 'source')
+                if (-not $enfSrc) { $enfSrc = 'bank-checkup' }
+                Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'FSSP.TOTAL' -Value $enfTotal -Unit 'произв.' -Source $enfSrc -Conf 0.9 -Note ('задолженность: ' + (Format-Num ([double](Get-Prop $enfFinal 'totalDebt')) 0) + ' ₽')) | Out-Null
+            }
         }
     }
 
@@ -602,7 +655,7 @@ function Get-LeIndicators {
             -FactText ("телефон встречается у " + $phCount + " организаций") `
             -Status (Get-FireStatus ($phCount -ge 5))
 
-    # IB-25 судебные споры (арбитраж) как ответчик — по данным bank-checkup (legalCases)
+    # IB-25 судебные споры (арбитраж) как ответчик — по данным агрегатора API-ASSIST / bank-checkup (legalCases)
     $arbData = Get-Prop $Company 'legalCases'
     if ($null -ne $arbData -and [bool](Get-Prop $arbData 'checked')) {
         $defCnt = [int](Get-Prop $arbData 'defendantCount')

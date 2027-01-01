@@ -75,7 +75,7 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.4.0' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.5.0' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
         if ($Body -ne '') {
@@ -673,4 +673,344 @@ function Merge-BankCheckupRegistry {
     $out.intent = [bool]$fed['intent']
     $out.ok = $true
     return $out
+}
+
+# Гибрид: агрегатор API-ASSIST остаётся основным, а bank-checkup дополняет то,
+# чего у агрегатора нет:
+#   - ЕФРСБ: намерение должника (IB-20) и признак банкротства из реестра (если
+#     агрегатор его не увидел);
+#   - арбитраж: текст исхода дела из карточек bank-checkup по номеру дела
+#     (агрегатор отдаёт только состояние: «Рассматривается…» / «Рассмотрение
+#     дела завершено», bank-checkup — «Требования удовлетворены…» и т. п.).
+# Разделы, уже заполненные агрегатором, целиком не заменяются — меняются
+# только недостающие поля. Возвращает сводку: @{ outcomeFilled; intent; bankruptcy }.
+function Merge-BankCheckupEnrich {
+    param($Company, $BankLegalCases, $BankFedresurs)
+
+    $out = @{ outcomeFilled = 0; intent = $false; bankruptcy = $false }
+    if ($null -eq $Company) { return $out }
+
+    # --- ЕФРСБ: намерение должника (IB-20) и банкротство, если агрегатор не нашёл ---
+    if ($null -ne $BankFedresurs) {
+        $fed = Get-Prop $Company 'fedresurs'
+        if ($null -eq $fed) {
+            $fed = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' }
+            $Company['fedresurs'] = $fed
+        }
+        if ([bool](Get-Prop $BankFedresurs 'intent') -and -not [bool]$fed['intent']) {
+            $fed['intent'] = $true
+            $out.intent = $true
+        }
+        if ([bool](Get-Prop $BankFedresurs 'bankruptcy') -and -not [bool]$fed['bankruptcy']) {
+            $fed['bankruptcy'] = $true
+            foreach ($k in @('procedure', 'caseNumber', 'date')) {
+                $v = [string](Get-Prop $BankFedresurs $k)
+                if ($v -and [string]::IsNullOrWhiteSpace([string]$fed[$k])) { $fed[$k] = $v }
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$fed['procedure'])) { $fed['procedure'] = 'сообщение ЕФРСБ о банкротстве' }
+            $out.bankruptcy = $true
+        }
+    }
+
+    # --- арбитраж: текст исхода из bank-checkup по номеру дела ---
+    if ($null -ne $BankLegalCases) {
+        $arb = Get-Prop $Company 'legalCases'
+        if ($null -ne $arb) {
+            $byNum = @{}
+            foreach ($bi in (Get-PropList $BankLegalCases 'items')) {
+                if ($null -eq $bi) { continue }
+                $bn = (([string](Get-Prop $bi 'number')) -replace '\s', '').ToUpperInvariant()
+                if (-not $bn) { continue }
+                $bo = [string](Get-Prop $bi 'outcome')
+                if ($bo) { $byNum[$bn] = $bo }
+            }
+            if ($byNum.Count -gt 0) {
+                foreach ($it in (Get-PropList $arb 'items')) {
+                    if ($null -eq $it) { continue }
+                    $an = (([string](Get-Prop $it 'number')) -replace '\s', '').ToUpperInvariant()
+                    if (-not $an) { continue }
+                    if (-not $byNum.ContainsKey($an)) { continue }
+                    $bo = [string]$byNum[$an]
+                    if (-not $bo) { continue }
+                    $cur = [string](Get-Prop $it 'outcome')
+                    if ($bo -ne $cur) {
+                        $it['outcome'] = $bo
+                        $out.outcomeFilled++
+                    }
+                }
+            }
+        }
+    }
+
+    return $out
+}
+
+# ---------- агрегатор API-ASSIST (api-assist.com): основной контур ----------
+# Документация: https://api-assist.com (методы /parser/<модуль>/<метод>, HTTP GET).
+# Авторизация — параметр key (ключ «агрегатор» из «Настройки и ключи»).
+# Используется для арбитража (kad.arbitr), ЕФРСБ (bankrot.fedresurs) и ФССП
+# (fssprus.ru). Если ключ агрегатора не задан или сервис не ответил — запасной
+# путь bank-checkup (см. Merge-BankCheckupRegistry).
+$script:ApiAssistBase = 'https://service.api-assist.com'
+
+# GET к API-ASSIST. Возвращает hashtable ответа или $null при ошибке/без ключа.
+# Ключ в URL не логируется.
+function Invoke-ApiAssistGet {
+    param([string]$Path, [hashtable]$Query = @{}, [int]$TimeoutSec = 40)
+    $key = Get-ApiKey 'aggregator'
+    if ([string]::IsNullOrWhiteSpace($key)) { return $null }
+    $parts = New-Object System.Collections.ArrayList
+    [void]$parts.Add('key=' + [uri]::EscapeDataString($key))
+    foreach ($k in @($Query.Keys)) {
+        $val = $Query[$k]
+        if ($null -eq $val) { continue }
+        [void]$parts.Add([uri]::EscapeDataString([string]$k) + '=' + [uri]::EscapeDataString([string]$val))
+    }
+    $url = $script:ApiAssistBase + $Path + '?' + ($parts.ToArray() -join '&')
+    $r = Invoke-ExternalHttp -Url $url -Method 'GET' -TimeoutSec $TimeoutSec
+    if ($null -eq $r -or -not $r.ok) { return $null }
+    $h = $null
+    try { $h = ConvertTo-HashtableDeep ($r.text | ConvertFrom-Json) } catch { return $null }
+    if ($null -eq $h) { return $null }
+    $err = Get-Prop $h 'error'
+    if ($null -ne $err -and ([string]$err) -ne '') { return $null }
+    return $h
+}
+
+# Арбитраж (kad.arbitr) по ИНН: поиск дел + детали по делам (сумма иска, состояние).
+# Возвращает структуру company.legalCases (как у bank-checkup) или $null при недоступности.
+function Get-ApiAssistArbitration {
+    param([string]$Inn, [int]$MaxDetails = 25)
+    $inn = ($Inn -replace '\s', '').Trim()
+    if (-not $inn) { return $null }
+
+    # 1) поиск дел по ИНН участника (до 10 страниц; page возвращает только указанную страницу)
+    $cases = New-Object System.Collections.ArrayList
+    $pagesCount = 1
+    $page = 1
+    while ($page -le [Math]::Min([int]$pagesCount, 10)) {
+        $q = @{ Inn = $inn; InnType = 'Any' }
+        if ($page -gt 1) { $q['page'] = $page }
+        $resp = Invoke-ApiAssistGet -Path '/parser/arbitr_api/search' -Query $q
+        if ($null -eq $resp) { if ($page -eq 1) { return $null } else { break } }
+        $succ = Get-Prop $resp 'Success'
+        if ($null -eq $succ -or [int]$succ -ne 1) { if ($page -eq 1) { return $null } else { break } }
+        if ($page -eq 1) {
+            $pc = Get-Prop $resp 'PagesCount'
+            if ($null -ne $pc) { $pagesCount = [int]$pc }
+        }
+        foreach ($c in (Get-PropList $resp 'Cases')) { if ($null -ne $c) { [void]$cases.Add($c) } }
+        $page++
+    }
+
+    $items = New-Object System.Collections.ArrayList
+    $dCount = 0; $dSum = 0.0; $dActive = 0; $pCount = 0; $pSum = 0.0; $totalClaim = 0.0
+    $detailsLeft = [Math]::Max(0, $MaxDetails)
+    foreach ($c in $cases) {
+        # роль: наш ИНН в ответчиках или истцах
+        $isDef = $false; $isPl = $false
+        foreach ($p in (Get-PropList $c 'Respondents')) {
+            if ($null -ne $p -and ((([string](Get-Prop $p 'Inn')) -replace '\D', '')) -eq $inn) { $isDef = $true }
+        }
+        foreach ($p in (Get-PropList $c 'Plaintiffs')) {
+            if ($null -ne $p -and ((([string](Get-Prop $p 'Inn')) -replace '\D', '')) -eq $inn) { $isPl = $true }
+        }
+        $role = 'other'
+        if ($isDef) { $role = 'defendant' } elseif ($isPl) { $role = 'plaintiff' }
+
+        $claim = 0.0; $outcome = ''; $active = $false
+        $number = [string](Get-Prop $c 'CaseNumber')
+        if ($number -and ($isDef -or $isPl) -and $detailsLeft -gt 0) {
+            $detailsLeft--
+            $det = Invoke-ApiAssistGet -Path '/parser/arbitr_api/details_by_number' -Query @{ CaseNumber = $number }
+            if ($null -ne $det) {
+                $dc = $null
+                foreach ($x in (Get-PropList $det 'Cases')) { if ($null -ne $x) { $dc = $x; break } }
+                if ($null -ne $dc) {
+                    $outcome = [string](Get-Prop $dc 'State')
+                    $fin = Get-Prop $dc 'Finished'
+                    if ($null -ne $fin) { $active = -not [bool]$fin }
+                    # сумма иска: ClaimSum первого по дате события с ненулевой суммой
+                    # (исходное исковое заявление; уведомления/исп. листы идут позже)
+                    $candDate = ''; $candSum = 0.0
+                    foreach ($inst in (Get-PropList $dc 'CaseInstances')) {
+                        if ($null -eq $inst) { continue }
+                        foreach ($ev in (Get-PropList $inst 'InstanceEvents')) {
+                            if ($null -eq $ev) { continue }
+                            $cs = ConvertTo-NumberOrZero (Get-Prop $ev 'ClaimSum')
+                            if ($cs -le 0) { continue }
+                            $ed = [string](Get-Prop $ev 'Date')
+                            if ($candSum -le 0 -or ($ed -and ($candDate -eq '' -or $ed -lt $candDate))) { $candDate = $ed; $candSum = $cs }
+                        }
+                    }
+                    $claim = $candSum
+                }
+            }
+        }
+
+        $caseId = [string](Get-Prop $c 'CaseId')
+        $url = ''
+        if ($caseId) { $url = 'https://kad.arbitr.ru/Card/' + $caseId }
+        $totalClaim += $claim
+        if ($role -eq 'defendant') { $dCount++; $dSum += $claim; if ($active) { $dActive++ } }
+        elseif ($role -eq 'plaintiff') { $pCount++; $pSum += $claim }
+
+        [void]$items.Add(@{
+            number  = $number
+            date    = [string](Get-Prop $c 'StartDate')
+            court   = [string](Get-Prop $c 'Court')
+            role    = $role
+            claim   = [math]::Round($claim, 2)
+            outcome = $outcome
+            active  = $active
+            url     = $url
+        })
+    }
+    $itemsArr = @($items.ToArray() | Sort-Object { $_.date } -Descending)
+    return @{
+        checked = $true; source = 'API-ASSIST'; total = $itemsArr.Count; totalClaim = [math]::Round($totalClaim, 2)
+        defendantCount = $dCount; defendantSum = [math]::Round($dSum, 2); defendantActive = $dActive
+        plaintiffCount = $pCount; plaintiffSum = [math]::Round($pSum, 2)
+        items = $itemsArr
+    }
+}
+
+# ФССП (fssprus.ru) по ИНН юрлица: исполнительные производства.
+# Возвращает структуру company.enforcements или $null при недоступности.
+function Get-ApiAssistEnforcements {
+    param([string]$Inn)
+    $inn = ($Inn -replace '\s', '').Trim()
+    if (-not $inn) { return $null }
+
+    $raw = New-Object System.Collections.ArrayList
+    $totalRows = 0; $totalPages = 1; $loadedPages = 1
+    $resp = Invoke-ApiAssistGet -Path '/parser/fssp_api/search_ur_by_inn' -Query @{ inn = $inn }
+    if ($null -eq $resp) { return $null }
+    $done = Get-Prop $resp 'done'
+    if ($null -eq $done -or [int]$done -ne 1) { return $null }
+    $trc = ConvertTo-NumberOrZero (Get-Prop $resp 'total_rows_count')
+    if ($trc -gt 0) { $totalRows = [int]$trc }
+    $tpc = ConvertTo-NumberOrZero (Get-Prop $resp 'total_pages_count'); if ($tpc -gt 0) { $totalPages = [int]$tpc }
+    $lpc = ConvertTo-NumberOrZero (Get-Prop $resp 'loaded_pages_count'); if ($lpc -gt 0) { $loadedPages = [int]$lpc }
+    foreach ($it in (Get-PropList $resp 'result')) { if ($null -ne $it) { [void]$raw.Add($it) } }
+    # постраничная выдача: запрос с page возвращает только указанную страницу
+    for ($p = $loadedPages + 1; $p -le [Math]::Min($totalPages, 10); $p++) {
+        $r2 = Invoke-ApiAssistGet -Path '/parser/fssp_api/search_ur_by_inn' -Query @{ inn = $inn; page = $p }
+        if ($null -eq $r2) { break }
+        foreach ($it in (Get-PropList $r2 'result')) { if ($null -ne $it) { [void]$raw.Add($it) } }
+    }
+
+    $items = New-Object System.Collections.ArrayList
+    $totalDebt = 0.0
+    foreach ($it in $raw) {
+        $subjTitles = New-Object System.Collections.ArrayList
+        $debt = 0.0
+        foreach ($s in (Get-PropList $it 'subjects')) {
+            if ($null -eq $s) { continue }
+            $st = [string](Get-Prop $s 'title')
+            if ($st) { [void]$subjTitles.Add($st) }
+            $debt += ConvertTo-NumberOrZero (Get-Prop $s 'sum')
+        }
+        $subj = ($subjTitles.ToArray() -join '; ')
+        if (-not $subj) { $subj = [string](Get-Prop $it 'document_type') }
+        $doc = [string](Get-Prop $it 'document_title')
+        if (-not $doc) {
+            $dtype = [string](Get-Prop $it 'document_type'); $dnum = [string](Get-Prop $it 'document_num')
+            $doc = ($dtype + ' № ' + $dnum).Trim()
+        }
+        $totalDebt += $debt
+        [void]$items.Add(@{
+            number     = [string](Get-Prop $it 'process_title')
+            date       = [string](Get-Prop $it 'process_date')
+            department = [string](Get-Prop $it 'department_title')
+            subject    = $subj
+            debt       = [math]::Round($debt, 2)
+            remaining  = 0.0
+            document   = $doc
+        })
+    }
+    $itemsArr = @($items.ToArray() | Sort-Object { $_.date } -Descending)
+    $total = $totalRows
+    if ($total -lt $itemsArr.Count) { $total = $itemsArr.Count }
+    return @{ checked = $true; source = 'API-ASSIST'; total = [int]$total; totalDebt = [math]::Round($totalDebt, 2); remainingDebt = 0.0; items = $itemsArr }
+}
+
+# ЕФРСБ (bankrot.fedresurs) по ИНН: должник в реестре (банкротство), последнее
+# сообщение (процедура, дата) и номер дела. Возвращает hashtable или $null.
+function Get-ApiAssistFedresurs {
+    param([string]$Inn)
+    $inn = ($Inn -replace '\s', '').Trim()
+    if (-not $inn) { return $null }
+    $resp = Invoke-ApiAssistGet -Path '/parser/fedresurs_api/search_ur' -Query @{ orgCode = $inn }
+    if ($null -eq $resp) { return $null }
+    $succ = Get-Prop $resp 'success'
+    if ($null -eq $succ -or [int]$succ -ne 1) { return $null }
+    $out = @{ checked = $true; source = 'API-ASSIST'; bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' }
+    $rec = $null
+    foreach ($r in (Get-PropList $resp 'records')) { if ($null -ne $r) { $rec = $r; break } }
+    if ($null -ne $rec) {
+        $out.bankruptcy = $true
+        $rid = [string](Get-Prop $rec 'id')
+        if ($rid) {
+            $msgs = Invoke-ApiAssistGet -Path '/parser/fedresurs_api/get_org_messages' -Query @{ id = $rid }
+            $mrec = $null
+            if ($null -ne $msgs) {
+                foreach ($m in (Get-PropList $msgs 'records')) {
+                    if ($null -eq $m) { continue }
+                    $mtype = [string](Get-Prop $m 'type')
+                    if ($mtype -match '(?i)намерени') { $out.intent = $true }
+                    if ($null -eq $mrec) { $mrec = $m }
+                }
+            }
+            if ($null -ne $mrec) {
+                $mid = [string](Get-Prop $mrec 'id')
+                $out.date = [string](Get-Prop $mrec 'date')
+                $out.procedure = [string](Get-Prop $mrec 'type')
+                if ($mid) {
+                    $det = Invoke-ApiAssistGet -Path '/parser/fedresurs_api/get_message' -Query @{ id = $mid }
+                    if ($null -ne $det) {
+                        $dr = Get-Prop $det 'record'
+                        if ($null -ne $dr) {
+                            $cn = [string](Get-Prop $dr 'case_num'); if ($cn) { $out.caseNumber = $cn }
+                            $dp = [string](Get-Prop $dr 'date_published'); if ($dp) { $out.date = $dp }
+                            $act = [string](Get-Prop $dr 'act')
+                            if ($act) { $out.procedure = $act }
+                            else { $t = [string](Get-Prop $dr 'type'); if ($t) { $out.procedure = $t } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return $out
+}
+
+# Агрегатор API-ASSIST: заполняет в компании арбитраж (legalCases), ФССП (enforcements)
+# и ЕФРСБ (fedresurs). Возвращает сводку: какие разделы получены.
+function Invoke-AggregatorSources {
+    param($Company, [string]$Inn)
+    $res = @{ ok = $false; arbOk = $false; enfOk = $false; fedOk = $false }
+    if ($null -eq $Company) { return $res }
+    $arb = $null; $enf = $null; $fed = $null
+    try { $arb = Get-ApiAssistArbitration -Inn $Inn } catch { $arb = $null }
+    try { $enf = Get-ApiAssistEnforcements -Inn $Inn } catch { $enf = $null }
+    try { $fed = Get-ApiAssistFedresurs -Inn $Inn } catch { $fed = $null }
+    if ($null -ne $arb) { $Company['legalCases'] = $arb; $res.arbOk = $true }
+    if ($null -ne $enf) { $Company['enforcements'] = $enf; $res.enfOk = $true }
+    if ($null -ne $fed) {
+        $fedObj = Get-Prop $Company 'fedresurs'
+        if ($null -eq $fedObj) {
+            $fedObj = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' }
+            $Company['fedresurs'] = $fedObj
+        }
+        $fedObj['bankruptcy'] = [bool]$fed.bankruptcy
+        $fedObj['intent'] = [bool]$fed.intent
+        if ($fed.procedure) { $fedObj['procedure'] = $fed.procedure }
+        if ($fed.caseNumber) { $fedObj['caseNumber'] = $fed.caseNumber }
+        if ($fed.date) { $fedObj['date'] = $fed.date }
+        $Company['hasFedresurs'] = $true
+        $res.fedOk = $true
+    }
+    $res.ok = ($res.arbOk -or $res.enfOk -or $res.fedOk)
+    return $res
 }

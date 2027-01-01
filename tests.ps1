@@ -755,6 +755,89 @@ try { . (Join-Path $script:AppRoot 'web/ui.ps1'); $css53 = Get-Css } catch { $cs
 $ok53css = ($css53 -match '\.table-scroll\{max-height:340px;overflow-y:auto') -and ($css53 -match '\.table-scroll tr th\{position:sticky;top:0')
 Assert-Case 'TC-53' 'ФССП: исполнительные производства из bank-checkup в subject.enforcements; прокрутка таблиц в CSS' ($ok53 -and $ok53b -and $ok53css) ("производств=" + @($e53.items).Count + ", предмет='" + $e53.items[0].subject + "', долг=" + $e53.totalDebt + ", без данных checked=" + $company53b['enforcements'].checked + ", CSS-прокрутка=" + $ok53css)
 
+# ---------------- TC-54: агрегатор API-ASSIST — разбор арбитража, ФССП, ЕФРСБ (mock) ----------------
+$script:OrigApiAssistGet = ${function:Invoke-ApiAssistGet}
+function Invoke-ApiAssistGet {
+    param([string]$Path, [hashtable]$Query = @{}, [int]$TimeoutSec = 40)
+    if ($Path -eq '/parser/arbitr_api/search') {
+        return @{ Success = 1; PagesCount = 1; Cases = @(
+            @{ CaseId = 'id-1'; CaseNumber = 'А14-8835/2026'; CaseType = 'Г'; Court = 'АС Воронежской области'; StartDate = '2026-05-25';
+               Plaintiffs = @(@{ Name = 'ООО "Большевик"'; Inn = '3631006391' }); Respondents = @(@{ Name = 'ООО "ДТП Онлайн"'; Inn = '3625017613' }) },
+            @{ CaseId = 'id-2'; CaseNumber = 'А14-134/2023'; CaseType = 'Г'; Court = 'АС Воронежской области'; StartDate = '2023-01-09';
+               Plaintiffs = @(@{ Name = 'ООО "ДТП Онлайн"'; Inn = '3625017613' }); Respondents = @(@{ Name = 'АО "МАКС"'; Inn = '7702019182' }) }
+        ) }
+    }
+    if ($Path -eq '/parser/arbitr_api/details_by_number') {
+        if ($Query['CaseNumber'] -eq 'А14-8835/2026') {
+            return @{ Success = 1; Cases = @(@{ CaseNumber = 'А14-8835/2026'; State = 'Рассматривается в первой инстанции'; Finished = $false; CaseInstances = @(@{ InstanceEvents = @(
+                @{ Date = '2026-06-01'; EventTypeName = 'Определение'; ClaimSum = 0 },
+                @{ Date = '2026-05-25'; EventTypeName = 'Заявление'; EventContentTypeName = 'Исковое заявление'; ClaimSum = 1548600 }
+            ) }) }) }
+        }
+        return @{ Success = 1; Cases = @(@{ CaseNumber = 'А14-134/2023'; State = 'Рассмотрение дела завершено'; Finished = $true; CaseInstances = @(@{ InstanceEvents = @(
+            @{ Date = '2023-01-09'; EventTypeName = 'Заявление'; EventContentTypeName = 'Исковое заявление'; ClaimSum = 10215 },
+            @{ Date = '2023-06-01'; EventTypeName = 'Исполнительные листы'; ClaimSum = 11800 }
+        ) }) }) }
+    }
+    if ($Path -eq '/parser/fssp_api/search_ur_by_inn') {
+        return @{ done = 1; total_rows_count = 2; total_pages_count = 1; loaded_pages_count = 1; result = @(
+            @{ process_title = '93280/26/36060-ИП'; process_date = '2026-03-19'; department_title = 'ОСП по ВАШ'; document_title = 'Постановление № 36060/26/3666025'; subjects = @(@{ title = 'Исполнительский сбор' }) },
+            @{ process_title = '416818/26/36060-ИП'; process_date = '2026-10-19'; department_title = 'ОСП по ВАШ'; document_title = 'Акт по делу'; subjects = @(@{ title = 'Штраф ГИБДД' }) }
+        ) }
+    }
+    if ($Path -eq '/parser/fedresurs_api/search_ur') { return @{ success = 1; total_count = 0; records = @() } }
+    return $null
+}
+try {
+    $arb54 = Get-ApiAssistArbitration -Inn '3625017613'
+    $enf54 = Get-ApiAssistEnforcements -Inn '3625017613'
+    $fed54 = Get-ApiAssistFedresurs -Inn '3625017613'
+} finally {
+    Set-Item -Path Function:Invoke-ApiAssistGet -Value $script:OrigApiAssistGet
+}
+$ok54arb = ($arb54.source -eq 'API-ASSIST') -and ($arb54.checked -eq $true) -and ($arb54.total -eq 2) -and ([int]$arb54.defendantCount -eq 1) -and ([double]$arb54.defendantSum -eq 1548600) -and ([int]$arb54.defendantActive -eq 1) -and ([int]$arb54.plaintiffCount -eq 1) -and ([double]$arb54.plaintiffSum -eq 10215) -and ($arb54.items[0].number -eq 'А14-8835/2026') -and ($arb54.items[0].url -eq 'https://kad.arbitr.ru/Card/id-1') -and ($arb54.items[0].outcome -eq 'Рассматривается в первой инстанции') -and ($arb54.items[0].active -eq $true) -and ($arb54.items[1].outcome -eq 'Рассмотрение дела завершено') -and ($arb54.items[1].active -eq $false)
+$ok54enf = ($enf54.source -eq 'API-ASSIST') -and ($enf54.checked -eq $true) -and ($enf54.total -eq 2) -and (@($enf54.items).Count -eq 2) -and ($enf54.items[0].number -eq '416818/26/36060-ИП') -and ($enf54.items[0].subject -eq 'Штраф ГИБДД') -and ($enf54.items[0].department -eq 'ОСП по ВАШ') -and ($enf54.items[1].subject -eq 'Исполнительский сбор')
+$ok54fed = ($fed54.checked -eq $true) -and ($fed54.bankruptcy -eq $false) -and ($fed54.source -eq 'API-ASSIST')
+Assert-Case 'TC-54' 'Агрегатор API-ASSIST (mock): арбитраж (роли, сумма первого иска, состояние), ФССП, ЕФРСБ' ($ok54arb -and $ok54enf -and $ok54fed) ("арбитраж=" + $ok54arb + " (ответчик=" + $arb54.defendantCount + " на " + $arb54.defendantSum + ", истец=" + $arb54.plaintiffCount + "); ФССП=" + $ok54enf + " (дел=" + @($enf54.items).Count + "); ЕФРСБ=" + $ok54fed)
+
+# ---------------- TC-55: гибрид — агрегатор основной, bank-checkup добирает намерение (IB-20) и исход арбитража ----------------
+$comp55 = ConvertTo-HashtableDeep (Get-DemoCompany '7701234560')
+$comp55['legalCases'] = @{
+    checked = $true; source = 'API-ASSIST'; total = 2; totalClaim = 1568815
+    defendantCount = 1; defendantSum = 1548600; defendantActive = 1
+    plaintiffCount = 1; plaintiffSum = 10215
+    items = @(
+        @{ number = 'А14-8835/2026'; date = '2026-05-25'; court = 'АС Воронежской области'; role = 'defendant'; claim = 1548600; outcome = 'Рассматривается в первой инстанции'; active = $true; url = 'https://kad.arbitr.ru/Card/id-1' },
+        @{ number = 'А14-134/2023'; date = '2023-01-09'; court = 'АС Воронежской области'; role = 'plaintiff'; claim = 10215; outcome = 'Рассмотрение дела завершено'; active = $false; url = 'https://kad.arbitr.ru/Card/id-2' }
+    )
+}
+$comp55['fedresurs'] = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' }
+$comp55['hasFedresurs'] = $true
+$tmp55 = @{ fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' } }
+$reg55 = @{
+    fedresurs = @{ items = @(
+        @{ kindCode = 'DebtorIntentionGoToCourt'; title = 'Сообщение о намерении должника обратиться в арбитражный суд с заявлением о банкротстве'; publishedBySubject = $true; date = '2026-12-20' }
+    ) }
+    legalCases = @{ total = 2; totalClaim = 999999; items = @(
+        @{ number = 'А14-8835/2026'; role = 'defendant'; claim = 1; outcome = 'Требования удовлетворены частично'; active = $true; url = '' },
+        @{ number = 'А14-134/2023'; role = 'plaintiff'; claim = 1; outcome = 'В удовлетворении требований отказано'; active = $false; url = '' }
+    ) }
+}
+$bc55 = Merge-BankCheckupRegistry -Company $tmp55 -Registry $reg55
+$enr55 = Merge-BankCheckupEnrich -Company $comp55 -BankLegalCases $tmp55['legalCases'] -BankFedresurs $tmp55['fedresurs']
+$ib20_55 = @(Get-LeIndicators -Company $comp55 -Avail (Get-SourceAvailability) | Where-Object { $_.code -eq 'IB-20' })
+$enr55b = Merge-BankCheckupEnrich -Company $comp55 -BankLegalCases $tmp55['legalCases'] -BankFedresurs $tmp55['fedresurs']
+$ok55 = ($bc55.ok -eq $true) -and ($enr55.intent -eq $true) -and ($enr55.bankruptcy -eq $false) -and ($enr55.outcomeFilled -eq 2) -and
+        ([bool]$comp55['fedresurs'].intent -eq $true) -and
+        ($comp55['legalCases'].source -eq 'API-ASSIST') -and ([int]$comp55['legalCases'].total -eq 2) -and
+        ([int]$comp55['legalCases'].defendantCount -eq 1) -and ([double]$comp55['legalCases'].defendantSum -eq 1548600) -and
+        ($comp55['legalCases'].items[0].outcome -eq 'Требования удовлетворены частично') -and
+        ($comp55['legalCases'].items[1].outcome -eq 'В удовлетворении требований отказано') -and
+        ($comp55['legalCases'].items[0].claim -eq 1548600) -and
+        ($ib20_55.Count -eq 1) -and ($ib20_55[0].status -eq 'fired') -and
+        ($enr55b.intent -eq $false) -and ($enr55b.outcomeFilled -eq 0)
+Assert-Case 'TC-55' 'Гибрид: агрегатор основной, bank-checkup добирает намерение (IB-20) и исход арбитража' $ok55 ("intent=" + $enr55.intent + ", исходов=" + $enr55.outcomeFilled + ", источник=" + $comp55['legalCases'].source + ", сумма ответчика=" + $comp55['legalCases'].defendantSum + ", IB-20=" + $ib20_55[0].status + ", повтор=" + $enr55b.outcomeFilled)
+
 # ---------------- итог ----------------
 Write-Host ""
 Write-Host ("  " + ('-' * 70)) -ForegroundColor DarkGray
