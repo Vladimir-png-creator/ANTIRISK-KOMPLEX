@@ -296,6 +296,151 @@ function Build-CheckPage {
         $stopsBlock = "<div class=`"card`"><h3 style=`"margin-top:0`">Стоп-факторы</h3><table><tr><th style=`"width:8%`">Код</th><th style=`"width:30%`">Основание</th><th>Факт</th><th style=`"width:18%`">Источник</th></tr>$rows</table></div>"
     }
 
+    # ---------- описание организации и основные показатели ----------
+    $orgBlock = ''
+    if ($null -ne $v.subject) {
+        $s = $v.subject
+        $sType = [string](Get-Prop $s 'type')
+        $sIsIp = ($sType -eq 'ip' -or $sType -eq 'ie')
+        $sOgrn = [string](Get-Prop $s 'ogrn')
+        $sKpp = [string](Get-Prop $s 'kpp')
+        $sInn = [string](Get-Prop $s 'inn')
+        if (-not $sInn) { $sInn = $inn }
+        $sStatus = [string](Get-Prop $s 'statusText')
+        if (-not $sStatus) {
+            $stCode = [string](Get-Prop $s 'status')
+            if ($stCode -eq 'ACTIVE') { $sStatus = 'Действующая' }
+            elseif ($stCode -eq 'LIQUIDATING') { $sStatus = 'В стадии ликвидации' }
+            elseif ($stCode -eq 'LIQUIDATED') { $sStatus = 'Прекратила деятельность' }
+            else { $sStatus = '—' }
+        }
+        $sRegRaw = [string](Get-Prop $s 'registrationDate')
+        $sRegTxt = Format-DateRu $sRegRaw
+        $sAddress = [string](Get-Prop $s 'address')
+        if (-not $sAddress) { $sAddress = '—' }
+        $addrLabel = 'Юридический адрес'
+        if ($sIsIp) { $addrLabel = 'Адрес' }
+        $sOkved = [string](Get-Prop $s 'okved')
+        $sOkvedName = [string](Get-Prop $s 'okvedName')
+        $okvedTxt = '—'
+        if ($sOkved -or $sOkvedName) {
+            $okvedTxt = Get-HtmlEncoded $sOkved
+            if ($sOkved -and $sOkvedName) { $okvedTxt += ' ' }
+            $okvedTxt += Get-HtmlEncoded $sOkvedName
+        }
+        $sDirFio = [string](Get-Prop $s 'directorFio')
+        $sDirInn = [string](Get-Prop $s 'directorInn')
+        if ($sIsIp) {
+            $dirCell = '<span class="small">Не применяется для ИП</span>'
+        } elseif ($sDirFio) {
+            $dirCell = Get-HtmlEncoded $sDirFio
+            if ($sDirInn) { $dirCell += '<br><span class="small">ИНН ' + (Get-HtmlEncoded $sDirInn) + '</span>' }
+        } else {
+            $dirCell = '—'
+        }
+        $ogrnLabel = 'ОГРН'
+        if ($sIsIp) { $ogrnLabel = 'ОГРНИП' }
+        $ogrnCell = '—'
+        if ($sOgrn) {
+            $ogrnCell = Get-HtmlEncoded $sOgrn
+            if ($sRegTxt -ne '—') { $ogrnCell += '<br><span class="small">от ' + (Get-HtmlEncoded $sRegTxt) + '</span>' }
+        }
+        $innKpp = Get-HtmlEncoded $sInn
+        if ($sKpp) { $innKpp += ' / ' + (Get-HtmlEncoded $sKpp) }
+
+        # учредители: ФИО или наименование, доля, ИНН
+        $flList = @()
+        $flV = Get-Prop $s 'founders'
+        if ($null -ne $flV) { $flList = @($flV) }
+        $fItems = @()
+        foreach ($f in $flList) {
+            if ($null -eq $f) { continue }
+            $ft = [string](Get-Prop $f 'type')
+            $fname = ''; $finn = ''
+            if ($ft -eq 'person') {
+                $fname = [string](Get-Prop $f 'fio')
+                $finn = [string](Get-Prop $f 'inn')
+            } else {
+                $fname = [string](Get-Prop $f 'name')
+                $finn = [string](Get-Prop $f 'innLegal')
+            }
+            if (-not $fname) { continue }
+            $fshare = Get-Prop $f 'share'
+            $item = Get-HtmlEncoded $fname
+            if ($null -ne $fshare -and [double]$fshare -gt 0) {
+                $item += ' — ' + ([double]$fshare).ToString('0.##') + '%'
+            }
+            if ($finn) { $item += '<br><span class="small">ИНН ' + (Get-HtmlEncoded $finn) + '</span>' }
+            $fItems += $item
+        }
+        if ($fItems.Count -gt 0) { $foundersCell = ($fItems -join '<br>') }
+        elseif ($sIsIp) { $foundersCell = '<span class="small">Не применяется для ИП</span>' }
+        else { $foundersCell = '<span class="small">Сведений нет</span>' }
+
+        $empVal = Get-Prop $s 'employees'
+        if ($sIsIp) { $empCell = '<span class="small">не применимо (ИП)</span>' }
+        elseif ($null -ne $empVal -and [double]$empVal -gt 0) { $empCell = [string]([int]$empVal) + '<br><span class="small">среднесписочная</span>' }
+        else { $empCell = '<span class="small">нет данных</span>' }
+
+        $capVal = Get-Prop $s 'charterCapital'
+        if ($null -ne $capVal -and [double]$capVal -gt 0) { $capCell = Get-HtmlEncoded (Format-MoneyWhole $capVal) }
+        else { $capCell = '—' }
+
+        $massVal = Get-Prop $s 'massDirector'
+        if ($sIsIp) { $massCell = '<span class="small">не применимо (ИП)</span>' }
+        elseif ($null -ne $massVal -and [int]$massVal -gt 0) {
+            $massCell = [string]([int]$massVal)
+            if ([int]$massVal -gt 1) { $massCell += '<br><span class="small">признак массовости</span>' }
+            else { $massCell += '<br><span class="small">по данным карточки</span>' }
+        } else { $massCell = '—' }
+
+        $linkedCount = 0
+        $lkV = Get-Prop $s 'linkedOrgs'
+        if ($null -ne $lkV) { foreach ($g in @($lkV)) { if ($null -ne $g) { $linkedCount++ } } }
+        $linkedCell = [string]$linkedCount
+        if ($linkedCount -eq 0) { $linkedCell = '<span class="small">не выявлено</span>' }
+
+        $orgSummaryHtml = Get-HtmlEncoded (Get-OrgSummaryText $s)
+        $orgRows1 = @"
+      <div class="org-row"><div class="org-k">$ogrnLabel</div><div class="org-v">$ogrnCell</div></div>
+      <div class="org-row"><div class="org-k">Руководитель</div><div class="org-v">$dirCell</div></div>
+      <div class="org-row"><div class="org-k">$addrLabel</div><div class="org-v">$(Get-HtmlEncoded $sAddress)</div></div>
+      <div class="org-row"><div class="org-k">Основной вид деятельности</div><div class="org-v">$okvedTxt</div></div>
+"@
+        $orgRows2 = @"
+      <div class="org-row"><div class="org-k">ИНН / КПП</div><div class="org-v">$innKpp</div></div>
+      <div class="org-row"><div class="org-k">Учредители</div><div class="org-v">$foundersCell</div></div>
+      <div class="org-row"><div class="org-k">Численность</div><div class="org-v">$empCell</div></div>
+      <div class="org-row"><div class="org-k">Уставный капитал</div><div class="org-v">$capCell</div></div>
+"@
+        $orgRows3 = @"
+      <div class="org-row"><div class="org-k">Статус</div><div class="org-v">$(Get-HtmlEncoded $sStatus)</div></div>
+      <div class="org-row"><div class="org-k">Дата регистрации</div><div class="org-v">$(Get-HtmlEncoded $sRegTxt)</div></div>
+      <div class="org-row"><div class="org-k">Организаций под руководством</div><div class="org-v">$massCell</div></div>
+      <div class="org-row"><div class="org-k">Связанные организации</div><div class="org-v">$linkedCell</div></div>
+"@
+        $orgTiles = ''
+        foreach ($ind in (Get-OrgKeyIndicators $s)) {
+            if ($null -eq $ind) { continue }
+            $orgTiles += '<div class="tile org-tile"><div class="cap">' + (Get-HtmlEncoded ([string]$ind.label)) +
+                '</div><div class="n">' + (Get-HtmlEncoded ([string]$ind.value)) +
+                '</div><div class="sub">' + (Get-HtmlEncoded ([string]$ind.sub)) + '</div></div>'
+        }
+        $orgBlock = @"
+<div class="card">
+  <h3 style="margin-top:0">Описание организации и основные показатели</h3>
+  <div class="org-summary">$orgSummaryHtml</div>
+  <div class="org-req">
+    <div class="org-col">$orgRows1</div>
+    <div class="org-col">$orgRows2</div>
+    <div class="org-col">$orgRows3</div>
+  </div>
+  <h4 class="org-subtitle">Основные показатели</h4>
+  <div class="grid4">$orgTiles</div>
+</div>
+"@
+    }
+
     # ---------- связанные лица ----------
     $personsBlock = ''
     if ($v.persons.Count -gt 0) {
@@ -539,28 +684,137 @@ function Build-CheckPage {
         $hasNewClean = ($null -ne (Get-Prop $cr 'monthlyIn'))
         $monthlyList = ConvertTo-List (Get-Prop $cr 'monthly')
         if ($hasNewClean) {
+            $revScriptAdded = $false
+
+            # --- блок «Очищенная выручка» ---
             $inList = ConvertTo-List (Get-Prop $cr 'monthlyIn')
-            if ($inList.Count -gt 0) {
-                $mRows = ''
-                foreach ($m in $inList) {
-                    if ($null -eq $m) { continue }
-                    $mRows += "<tr><td>$(Format-MonthRu ([string]$m.month))</td><td><b>$(Format-Money $m.sum)</b></td><td>$([int]$m.ops)</td></tr>"
-                }
-                $totalNet = [double]$cr.gross - [double]$cr.vat
-                $mRows += "<tr><td><b>Всего</b></td><td><b>$(Format-Money $totalNet)</b></td><td><b>$($cr.inOpsCount)</b></td></tr>"
-                $monthlyBlock += "<h3>Очищенная выручка по месяцам</h3>`n  <table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$mRows</table>"
+            $inMonthsRows = ''
+            foreach ($m in $inList) {
+                if ($null -eq $m) { continue }
+                $inMonthsRows += "<tr><td>$(Format-MonthDot ([string]$m.month))</td><td><b>$(Format-Money $m.sum)</b></td><td>$([int]$m.ops)</td></tr>"
             }
+            if ($inMonthsRows) {
+                $totalNet = [double]$cr.gross - [double]$cr.vat
+                $inMonthsRows += "<tr><td><b>Всего</b></td><td><b>$(Format-Money $totalNet)</b></td><td><b>$($cr.inOpsCount)</b></td></tr>"
+                $inMonthsHtml = "<table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$inMonthsRows</table>"
+            } else {
+                $inMonthsHtml = '<div class="muted" style="padding:12px">Нет данных.</div>'
+            }
+
+            $inOpsList = @()
+            foreach ($o in (ConvertTo-List (Get-Prop $cr 'inOps'))) { if ($null -ne $o) { $inOpsList += $o } }
+            $inOpsRows = ''
+            foreach ($o in $inOpsList) {
+                $oDate = Format-DateRu ([string](Get-Prop $o 'date'))
+                if ($oDate -eq '—') { $oDate = '' }
+                $oNetVal = Get-Prop $o 'net'
+                if ($null -eq $oNetVal) { $oNetVal = Get-Prop $o 'amount' }
+                $oNet = [double]$oNetVal
+                $oCp = [string](Get-Prop $o 'counterparty'); if (-not $oCp) { $oCp = '—' }
+                $oInn = [string](Get-Prop $o 'counterpartyInn'); if (-not $oInn) { $oInn = '—' }
+                $oPurpose = [string](Get-Prop $o 'purpose'); if (-not $oPurpose) { $oPurpose = '—' }
+                $inOpsRows += '<tr><td>' + (Get-HtmlEncoded $oDate) + '</td><td><b>+' + (Format-Money $oNet) + '</b></td><td>' +
+                    (Get-HtmlEncoded $oCp) + '</td><td>' + (Get-HtmlEncoded $oInn) + '</td><td>' + (Get-HtmlEncoded $oPurpose) + '</td></tr>'
+            }
+            if ($inOpsRows) {
+                $inOpsHtml = '<div class="table-scroll"><table><tr><th style="width:11%">Дата</th><th style="width:15%">Сумма</th><th style="width:22%">Контрагент</th><th style="width:14%">ИНН</th><th>Назначение</th></tr>' + $inOpsRows + '</table></div>'
+            } else {
+                $inOpsHtml = '<div class="muted" style="padding:12px">Нет операций.</div>'
+            }
+
+            if ($inList.Count -gt 0 -or $inOpsList.Count -gt 0) {
+                $monthlyBlock += @"
+<div class="rev-block">
+  <div class="rev-head">
+    <h3 style="margin:0">Очищенная выручка</h3>
+    <div class="rev-tabs">
+      <button type="button" class="rev-tab active" data-rev="in" data-view="months">По месяцам</button>
+      <button type="button" class="rev-tab" data-rev="in" data-view="ops">По операциям</button>
+    </div>
+  </div>
+  <div id="rev-in-months" class="rev-area">$inMonthsHtml</div>
+  <div id="rev-in-ops" class="rev-area" style="display:none">$inOpsHtml</div>
+</div>
+"@
+                $revScriptAdded = $true
+            }
+
+            # --- блок «Исключено из очищенной выручки» ---
             $exList = ConvertTo-List (Get-Prop $cr 'monthlyExcluded')
-            if ($exList.Count -gt 0) {
-                $eRows = ''
-                $exOpsTotal = 0
-                foreach ($m in $exList) {
-                    if ($null -eq $m) { continue }
-                    $exOpsTotal += [int]$m.ops
-                    $eRows += "<tr><td>$(Format-MonthRu ([string]$m.month))</td><td>$(Format-Money $m.sum)</td><td>$([int]$m.ops)</td></tr>"
-                }
-                $eRows += "<tr><td><b>Всего</b></td><td><b>$(Format-Money $cr.excluded)</b></td><td><b>$exOpsTotal</b></td></tr>"
-                $monthlyBlock += "<h3>Исключено из очищенной выручки</h3>`n  <table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$eRows</table>"
+            $exMonthsRows = ''
+            $exOpsTotal = 0
+            foreach ($m in $exList) {
+                if ($null -eq $m) { continue }
+                $exOpsTotal += [int]$m.ops
+                $exMonthsRows += "<tr><td>$(Format-MonthDot ([string]$m.month))</td><td>$(Format-Money $m.sum)</td><td>$([int]$m.ops)</td></tr>"
+            }
+            if ($exMonthsRows) {
+                $exMonthsRows += "<tr><td><b>Всего</b></td><td><b>$(Format-Money $cr.excluded)</b></td><td><b>$exOpsTotal</b></td></tr>"
+                $exMonthsHtml = "<table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$exMonthsRows</table>"
+            } else {
+                $exMonthsHtml = '<div class="muted" style="padding:12px">Нет данных.</div>'
+            }
+
+            $exOpsList = @()
+            foreach ($o in (ConvertTo-List (Get-Prop $cr 'excludedOps'))) { if ($null -ne $o) { $exOpsList += $o } }
+            $exOpsRows = ''
+            foreach ($o in $exOpsList) {
+                $oDate = Format-DateRu ([string](Get-Prop $o 'date'))
+                if ($oDate -eq '—') { $oDate = '' }
+                $oAmt = [double](Get-Prop $o 'amount')
+                $oCp = [string](Get-Prop $o 'counterparty'); if (-not $oCp) { $oCp = '—' }
+                $oInn = [string](Get-Prop $o 'counterpartyInn'); if (-not $oInn) { $oInn = '—' }
+                $oPurpose = [string](Get-Prop $o 'purpose'); if (-not $oPurpose) { $oPurpose = '—' }
+                $oReason = [string](Get-Prop $o 'reason')
+                $exOpsRows += '<tr><td>' + (Get-HtmlEncoded $oDate) + '</td><td><b>+' + (Format-Money $oAmt) + '</b></td><td>' +
+                    (Get-HtmlEncoded $oCp) + '</td><td>' + (Get-HtmlEncoded $oInn) + '</td><td>' + (Get-HtmlEncoded $oPurpose) + '</td><td>' +
+                    (Get-HtmlEncoded $oReason) + '</td></tr>'
+            }
+            if ($exOpsRows) {
+                $exOpsHtml = '<div class="table-scroll"><table><tr><th style="width:10%">Дата</th><th style="width:13%">Сумма</th><th style="width:18%">Контрагент</th><th style="width:12%">ИНН</th><th>Назначение</th><th style="width:20%">Причина исключения</th></tr>' + $exOpsRows + '</table></div>'
+            } else {
+                $exOpsHtml = '<div class="muted" style="padding:12px">Нет операций.</div>'
+            }
+
+            if ($exList.Count -gt 0 -or $exOpsList.Count -gt 0) {
+                $monthlyBlock += @"
+<div class="rev-block">
+  <div class="rev-head">
+    <h3 style="margin:0">Исключено из очищенной выручки</h3>
+    <div class="rev-tabs">
+      <button type="button" class="rev-tab active" data-rev="out" data-view="months">По месяцам</button>
+      <button type="button" class="rev-tab" data-rev="out" data-view="ops">По операциям</button>
+    </div>
+  </div>
+  <div id="rev-out-months" class="rev-area">$exMonthsHtml</div>
+  <div id="rev-out-ops" class="rev-area" style="display:none">$exOpsHtml</div>
+</div>
+"@
+                $revScriptAdded = $true
+            }
+
+            if ($revScriptAdded) {
+                $monthlyBlock += @'
+
+<script>
+(function(){
+  var buttons = document.querySelectorAll('.rev-tab');
+  for (var i = 0; i < buttons.length; i++) {
+    buttons[i].addEventListener('click', function(){
+      var rev = this.getAttribute('data-rev');
+      var view = this.getAttribute('data-view');
+      var group = document.querySelectorAll('.rev-tab[data-rev="' + rev + '"]');
+      for (var j = 0; j < group.length; j++) { group[j].classList.remove('active'); }
+      this.classList.add('active');
+      var m = document.getElementById('rev-' + rev + '-months');
+      var o = document.getElementById('rev-' + rev + '-ops');
+      if (m) { m.style.display = (view === 'months') ? '' : 'none'; }
+      if (o) { o.style.display = (view === 'ops') ? '' : 'none'; }
+    });
+  }
+})();
+</script>
+'@
             }
         } elseif ($monthlyList.Count -gt 0) {
             $mRows = ''
@@ -595,11 +849,13 @@ function Build-CheckPage {
             foreach ($sec in $ccSections) {
                 if (@($sec.list).Count -eq 0) { continue }
                 if ($sec.title) { $crossBlock += "<h4 style=`"margin:14px 0 6px;font-size:14px;color:#16304A`">$([System.Net.WebUtility]::HtmlEncode($sec.title))</h4>" }
-                $crossBlock += '<table><tr><th>Контрагент</th><th style="width:20%">Сумма</th><th style="width:28%">Признаки</th></tr>'
+                $crossBlock += '<table><tr><th>Контрагент</th><th style="width:15%">ИНН</th><th style="width:18%">Сумма</th><th style="width:27%">Признаки</th></tr>'
                 foreach ($c in $sec.list) {
                     $rt = [string]$c.riskText
                     if (-not $rt) { $rt = [string]($c.flags -join ', ') }
-                    $crossBlock += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($c.name))</td><td>$(Format-MoneyShort $c.amount)</td><td>$([System.Net.WebUtility]::HtmlEncode($rt))</td></tr>"
+                    $cInn = [string]$c.inn
+                    if (-not $cInn) { $cInn = '—' }
+                    $crossBlock += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($c.name))</td><td>$([System.Net.WebUtility]::HtmlEncode($cInn))</td><td>$(Format-MoneyShort $c.amount)</td><td>$([System.Net.WebUtility]::HtmlEncode($rt))</td></tr>"
                 }
                 $crossBlock += '</table>'
             }
@@ -673,7 +929,7 @@ function Build-CheckPage {
 
     # WEB-отчёт: шапка организации + вердикт + связанные лица + индикаторы и т.д.
     # Верхние плашки (навигация и шаги 1–4) на странице отчёта не показываем.
-    $content = $head + $stopsBlock + $personsBlock + $personSourcesBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $adviceBlock + $buttons
+    $content = $head + $stopsBlock + $orgBlock + $personsBlock + $personSourcesBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $adviceBlock + $buttons
     return (Get-PageShell -Title 'Результат проверки' -Content $content -HideNav $true)
 }
 

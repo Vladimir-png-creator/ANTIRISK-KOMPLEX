@@ -22,6 +22,233 @@ function Format-MoneyShort {
     return ($v.ToString('N0', [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' ₽')
 }
 
+# Сумма без копеек: 10 000 ₽ (уставный капитал и т. п.).
+function Format-MoneyWhole {
+    param($Value)
+    $v = [double]$Value
+    return ($v.ToString('N0', [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' ₽')
+}
+
+# Возраст компании с даты регистрации: «4 года 8 месяцев».
+function Get-OrgAgeText {
+    param($RegDate)
+    $d = ConvertTo-DateOrNull $RegDate
+    if ($null -eq $d) { return '' }
+    $now = (Get-Date).Date
+    if ($d -gt $now) { return '' }
+    $months = ($now.Year - $d.Year) * 12 + ($now.Month - $d.Month)
+    if ($now.Day -lt $d.Day) { $months-- }
+    if ($months -lt 0) { $months = 0 }
+    $years = [int][math]::Floor($months / 12)
+    $rem = [int]($months % 12)
+    $parts = @()
+    if ($years -gt 0) { $parts += (Format-RuPlural $years 'год' 'года' 'лет') }
+    if ($rem -gt 0) { $parts += (Format-RuPlural $rem 'месяц' 'месяца' 'месяцев') }
+    if ($parts.Count -eq 0) { return 'менее месяца' }
+    return ($parts -join ' ')
+}
+
+# Краткое описание организации для блока перед связанными физическими лицами
+# (аналог «Главное о компании» точечной программы ANTIRISK PRO).
+function Get-OrgSummaryText {
+    param($Subject)
+    if ($null -eq $Subject) { return '' }
+
+    $type = [string](Get-Prop $Subject 'type')
+    $isIp = ($type -eq 'ip' -or $type -eq 'ie')
+    $shortName = [string](Get-Prop $Subject 'shortName')
+    $fullName = [string](Get-Prop $Subject 'name')
+    $nm = $shortName
+    if (-not $nm) { $nm = $fullName }
+    $form = 'организация'
+    if ($isIp) { $form = 'индивидуальный предприниматель' }
+
+    $bits = @()
+    if ($nm) { $bits += ($nm + ' — ' + $form) }
+
+    $okved = [string](Get-Prop $Subject 'okved')
+    $okvedName = [string](Get-Prop $Subject 'okvedName')
+    if ($okved -and $okvedName) {
+        $lower = $okvedName.Substring(0,1).ToLower() + $okvedName.Substring(1)
+        $bits += ('Основной вид деятельности — ' + $lower + ' (ОКВЭД ' + $okved + ')')
+    } elseif ($okved) {
+        $bits += ('Основной вид деятельности — ОКВЭД ' + $okved)
+    }
+
+    $regRaw = [string](Get-Prop $Subject 'registrationDate')
+    $regDate = Format-DateRu $regRaw
+    if ($regDate -ne '—') {
+        $age = Get-OrgAgeText $regRaw
+        if ($age) { $bits += ('Дата регистрации — ' + $regDate + ', стаж ' + $age) }
+        else { $bits += ('Дата регистрации — ' + $regDate) }
+    }
+
+    $statusText = [string](Get-Prop $Subject 'statusText')
+    if ($statusText) { $bits += ('Статус — ' + $statusText) }
+
+    if (-not $isIp) {
+        $dirFio = ([string](Get-Prop $Subject 'directorFio')).Trim()
+        $founders = @()
+        $fl = Get-Prop $Subject 'founders'
+        if ($null -ne $fl) { $founders = @($fl) }
+
+        $singleSame = $false
+        if ($dirFio -and $founders.Count -eq 1) {
+            $f0 = $founders[0]
+            if ($null -ne $f0 -and [string](Get-Prop $f0 'type') -eq 'person') {
+                $ffio = ([string](Get-Prop $f0 'fio')).Trim()
+                $share = Get-Prop $f0 'share'
+                if ($ffio -and $ffio -eq $dirFio -and $null -ne $share -and [double]$share -ge 100) { $singleSame = $true }
+            }
+        }
+        if ($dirFio) {
+            if ($singleSame) {
+                $bits += ('Руководитель и единственный учредитель (100 %) — ' + $dirFio)
+            } else {
+                $line = 'Руководитель — ' + $dirFio
+                $dirInn = [string](Get-Prop $Subject 'directorInn')
+                if ($dirInn) { $line += ' (ИНН ' + $dirInn + ')' }
+                $bits += $line
+            }
+        }
+    }
+
+    $emp = Get-Prop $Subject 'employees'
+    if (-not $isIp -and $null -ne $emp -and [double]$emp -gt 0) {
+        $bits += ('Среднесписочная численность — ' + (Format-RuPlural ([int]$emp) 'сотрудник' 'сотрудника' 'сотрудников'))
+    }
+    $cap = Get-Prop $Subject 'charterCapital'
+    if ($null -ne $cap -and [double]$cap -gt 0) {
+        $bits += ('Уставный капитал — ' + (Format-MoneyWhole $cap))
+    }
+
+    return (($bits -join '. ').TrimEnd('.') + '.')
+}
+
+# Основные показатели организации для плиток WEB-страницы и таблицы отчёта.
+# Возвращает массив @{ label; value; sub }. Нет данных — «—» с пояснением.
+function Get-OrgKeyIndicators {
+    param($Subject)
+    $list = New-Object System.Collections.ArrayList
+    if ($null -eq $Subject) { return ,@() }
+
+    $type = [string](Get-Prop $Subject 'type')
+    $isIp = ($type -eq 'ip' -or $type -eq 'ie')
+
+    # 1. Возраст компании
+    $regRaw = [string](Get-Prop $Subject 'registrationDate')
+    $age = Get-OrgAgeText $regRaw
+    $regTxt = Format-DateRu $regRaw
+    if ($age) {
+        $sub = if ($regTxt -ne '—') { 'с ' + $regTxt } else { 'по дате регистрации' }
+        [void]$list.Add(@{ label = 'Возраст компании'; value = $age; sub = $sub })
+    } else {
+        [void]$list.Add(@{ label = 'Возраст компании'; value = '—'; sub = 'нет даты регистрации' })
+    }
+
+    # 2. Уставный капитал
+    $cap = Get-Prop $Subject 'charterCapital'
+    if ($null -ne $cap -and [double]$cap -gt 0) {
+        [void]$list.Add(@{ label = 'Уставный капитал'; value = (Format-MoneyWhole $cap); sub = 'по данным ЕГРЮЛ' })
+    } else {
+        [void]$list.Add(@{ label = 'Уставный капитал'; value = '—'; sub = 'нет данных' })
+    }
+
+    # 3. Численность
+    $emp = Get-Prop $Subject 'employees'
+    if ($isIp) {
+        [void]$list.Add(@{ label = 'Численность'; value = '—'; sub = 'не применимо (ИП)' })
+    } elseif ($null -ne $emp -and [double]$emp -gt 0) {
+        [void]$list.Add(@{ label = 'Численность'; value = ([string][int]$emp + ' чел.'); sub = 'среднесписочная' })
+    } else {
+        [void]$list.Add(@{ label = 'Численность'; value = '—'; sub = 'нет данных' })
+    }
+
+    # 4. Учредители
+    $founders = @()
+    $fl = Get-Prop $Subject 'founders'
+    if ($null -ne $fl) { $founders = @($fl) }
+    $fCount = 0
+    $dirShare = 0.0
+    $dirFio = ([string](Get-Prop $Subject 'directorFio')).Trim()
+    foreach ($f in $founders) {
+        if ($null -eq $f) { continue }
+        $fCount++
+        if (-not $isIp -and $dirFio -and [string](Get-Prop $f 'type') -eq 'person') {
+            $ffio = ([string](Get-Prop $f 'fio')).Trim()
+            if ($ffio -and $ffio -eq $dirFio) {
+                $sh = Get-Prop $f 'share'
+                if ($null -ne $sh) { $dirShare += [double]$sh }
+            }
+        }
+    }
+    if ($isIp) {
+        [void]$list.Add(@{ label = 'Учредители'; value = '—'; sub = 'не применимо (ИП)' })
+    } elseif ($fCount -gt 0) {
+        $sub = 'по данным ЕГРЮЛ / ЧЕККО'
+        if ($dirShare -gt 0) { $sub = 'доля руководителя — ' + ([double]$dirShare).ToString('0.##') + '%' }
+        [void]$list.Add(@{ label = 'Учредители'; value = [string]$fCount; sub = $sub })
+    } else {
+        [void]$list.Add(@{ label = 'Учредители'; value = '—'; sub = 'сведений нет' })
+    }
+
+    # 5. Арбитраж
+    $arb = Get-Prop $Subject 'arbitration'
+    if ($null -ne $arb -and [bool](Get-Prop $arb 'checked')) {
+        $arbTotal = [int](Get-Prop $arb 'total')
+        $defCnt = [int](Get-Prop $arb 'defendantCount')
+        $defSum = [double](Get-Prop $arb 'defendantSum')
+        $defAct = [int](Get-Prop $arb 'defendantActive')
+        $sub = 'ответчиком не выступала'
+        if ($defCnt -gt 0) {
+            $sub = 'ответчик: ' + $defCnt + ' на ' + (Format-MoneyShort $defSum)
+            if ($defAct -gt 0) { $sub += ' (в производстве ' + $defAct + ')' }
+        }
+        [void]$list.Add(@{ label = 'Арбитражные дела'; value = [string]$arbTotal; sub = $sub })
+    } else {
+        [void]$list.Add(@{ label = 'Арбитражные дела'; value = '—'; sub = 'не проверялось' })
+    }
+
+    # 6. Исполнительные производства ФССП
+    $enf = Get-Prop $Subject 'enforcements'
+    if ($null -ne $enf -and [bool](Get-Prop $enf 'checked')) {
+        $enfTotal = [int](Get-Prop $enf 'total')
+        $debt = [double](Get-Prop $enf 'totalDebt')
+        $rem = [double](Get-Prop $enf 'remainingDebt')
+        $sub = 'задолженность ' + (Format-MoneyShort $debt)
+        if ($rem -gt 0) { $sub += ', остаток ' + (Format-MoneyShort $rem) }
+        [void]$list.Add(@{ label = 'Исполнительные производства'; value = [string]$enfTotal; sub = $sub })
+    } else {
+        [void]$list.Add(@{ label = 'Исполнительные производства'; value = '—'; sub = 'не проверялось' })
+    }
+
+    # 7. Организаций под руководством (массовость руководителя)
+    $massDir = Get-Prop $Subject 'massDirector'
+    if ($isIp) {
+        [void]$list.Add(@{ label = 'Организаций под руководством'; value = '—'; sub = 'не применимо (ИП)' })
+    } elseif ($null -ne $massDir -and [int]$massDir -gt 0) {
+        $sub = 'по данным карточки'
+        if ([int]$massDir -gt 1) { $sub = 'признак массовости' }
+        [void]$list.Add(@{ label = 'Организаций под руководством'; value = [string]([int]$massDir); sub = $sub })
+    } else {
+        [void]$list.Add(@{ label = 'Организаций под руководством'; value = '—'; sub = 'нет данных' })
+    }
+
+    # 8. Связанные организации
+    $linked = @()
+    $lk = Get-Prop $Subject 'linkedOrgs'
+    if ($null -ne $lk) { $linked = @($lk) }
+    $lCount = 0
+    foreach ($g in $linked) { if ($null -ne $g) { $lCount++ } }
+    if ($lCount -gt 0) {
+        [void]$list.Add(@{ label = 'Связанные организации'; value = [string]$lCount; sub = 'по руководителю и учредителям' })
+    } else {
+        [void]$list.Add(@{ label = 'Связанные организации'; value = '0'; sub = 'связей не найдено' })
+    }
+
+    return ,@($list.ToArray())
+}
+
 # Столбец ФССП «Дата, причина окончания или прекращения ИП (основание)»:
 #  - status = 'active'  → «действующее»;
 #  - status = 'stopped' → дата и причина из API-ASSIST (stop_date / stop_reason,
@@ -139,19 +366,56 @@ function Build-ReportHtml {
         [void]$sb.AppendLine('</table>')
     }
 
-    # ---------- 3. Кто проверялся ----------
+    # ---------- 3. Кто проверялся / описание организации и основные показатели ----------
     [void]$sb.AppendLine('<h2>Кто проверялся</h2>')
     if ($null -ne $subject) {
+        $orgSummaryR = Get-OrgSummaryText $subject
+        if ($orgSummaryR) {
+            [void]$sb.AppendLine(('<div class="note">{0}</div>' -f (Get-HtmlEncoded $orgSummaryR)))
+        }
+        $subjType = [string](Get-Prop $subject 'type')
+        $subjIsIp = ($subjType -eq 'ip' -or $subjType -eq 'ie')
+        $subjRegTxt = Format-DateRu ([string](Get-Prop $subject 'registrationDate'))
+        $subjDirFio = [string](Get-Prop $subject 'directorFio')
+        $subjDirInn = [string](Get-Prop $subject 'directorInn')
+        $subjDirCell = Get-HtmlEncoded $subjDirFio
+        if ($subjIsIp) { $subjDirCell = '—' }
+        elseif ($subjDirInn) {
+            if ($subjDirCell) { $subjDirCell += ' (ИНН ' + (Get-HtmlEncoded $subjDirInn) + ')' }
+            else { $subjDirCell = 'ИНН ' + (Get-HtmlEncoded $subjDirInn) }
+        }
+        if (-not $subjDirCell) { $subjDirCell = '—' }
+        $subjCapVal = Get-Prop $subject 'charterCapital'
+        $subjCapTxt = '—'
+        if ($null -ne $subjCapVal -and [double]$subjCapVal -gt 0) { $subjCapTxt = Format-MoneyWhole $subjCapVal }
+        $subjEmpVal = Get-Prop $subject 'employees'
+        $subjEmpTxt = '—'
+        if ($null -ne $subjEmpVal -and [double]$subjEmpVal -gt 0) { $subjEmpTxt = [string]([int]$subjEmpVal) }
+
         [void]$sb.AppendLine('<table class="kv">')
         [void]$sb.AppendLine(('<tr><td>Наименование</td><td><b>{0}</b></td></tr>' -f (Get-HtmlEncoded $subject.name)))
         [void]$sb.AppendLine(('<tr><td>ИНН / ОГРН / КПП</td><td>{0} / {1} / {2}</td></tr>' -f (Get-HtmlEncoded $subject.inn), (Get-HtmlEncoded $subject.ogrn), (Get-HtmlEncoded $subject.kpp)))
         [void]$sb.AppendLine(('<tr><td>Статус</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subject.statusText)))
+        if ($subjRegTxt -ne '—') {
+            [void]$sb.AppendLine(('<tr><td>Дата регистрации</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subjRegTxt)))
+        }
         [void]$sb.AppendLine(('<tr><td>Адрес</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subject.address)))
         [void]$sb.AppendLine(('<tr><td>Основной ОКВЭД</td><td>{0} — {1}</td></tr>' -f (Get-HtmlEncoded $subject.okved), (Get-HtmlEncoded $subject.okvedName)))
-        [void]$sb.AppendLine(('<tr><td>Руководитель</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subject.directorFio)))
-        [void]$sb.AppendLine(('<tr><td>Уставный капитал</td><td>{0}</td></tr>' -f (Format-Money $subject.charterCapital)))
-        [void]$sb.AppendLine(('<tr><td>Среднесписочная численность</td><td>{0}</td></tr>' -f $subject.employees))
+        [void]$sb.AppendLine(('<tr><td>Руководитель</td><td>{0}</td></tr>' -f $subjDirCell))
+        [void]$sb.AppendLine(('<tr><td>Уставный капитал</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subjCapTxt)))
+        [void]$sb.AppendLine(('<tr><td>Среднесписочная численность</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $subjEmpTxt)))
         [void]$sb.AppendLine('</table>')
+
+        $orgIndR = Get-OrgKeyIndicators $subject
+        if (@($orgIndR).Count -gt 0) {
+            [void]$sb.AppendLine('<h3>Основные показатели</h3>')
+            [void]$sb.AppendLine('<table><tr><th style="width:34%">Показатель</th><th style="width:20%">Значение</th><th>Комментарий</th></tr>')
+            foreach ($ind in @($orgIndR)) {
+                if ($null -eq $ind) { continue }
+                [void]$sb.AppendLine(('<tr><td>{0}</td><td><b>{1}</b></td><td>{2}</td></tr>' -f (Get-HtmlEncoded ([string]$ind.label)), (Get-HtmlEncoded ([string]$ind.value)), (Get-HtmlEncoded ([string]$ind.sub))))
+            }
+            [void]$sb.AppendLine('</table>')
+        }
     } else {
         [void]$sb.AppendLine('<div class="note">Субъект не найден в ЕГРЮЛ либо проверка завершена до сбора реквизитов.</div>')
     }
@@ -434,7 +698,7 @@ function Build-ReportHtml {
                 [void]$sb.AppendLine('<h3>Очищенная выручка по месяцам</h3><table><tr><th>Месяц</th><th style="width:22%">Сумма</th><th style="width:16%">Операций</th></tr>')
                 foreach ($m in $inList) {
                     if ($null -eq $m) { continue }
-                    [void]$sb.AppendLine(('<tr><td>{0}</td><td><b>{1}</b></td><td>{2}</td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sum), ([int]$m.ops)))
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td><b>{1}</b></td><td>{2}</td></tr>' -f (Get-HtmlEncoded (Format-MonthDot ([string]$m.month))), (Format-Money $m.sum), ([int]$m.ops)))
                 }
                 $totalNet = [double]$cr.gross - [double]$cr.vat
                 [void]$sb.AppendLine(('<tr><td><b>Всего</b></td><td><b>{0}</b></td><td><b>{1}</b></td></tr>' -f (Format-Money $totalNet), $cr.inOpsCount))
@@ -447,7 +711,7 @@ function Build-ReportHtml {
                 foreach ($m in $exList) {
                     if ($null -eq $m) { continue }
                     $exOpsTotal += [int]$m.ops
-                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sum), ([int]$m.ops)))
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded (Format-MonthDot ([string]$m.month))), (Format-Money $m.sum), ([int]$m.ops)))
                 }
                 [void]$sb.AppendLine(('<tr><td><b>Всего</b></td><td><b>{0}</b></td><td><b>{1}</b></td></tr>' -f (Format-Money $cr.excluded), $exOpsTotal))
                 [void]$sb.AppendLine('</table>')
@@ -487,11 +751,13 @@ function Build-ReportHtml {
             foreach ($sec in $ccSections) {
                 if (@($sec.list).Count -eq 0) { continue }
                 if ($sec.title) { [void]$sb.AppendLine(('<h4 style="margin:14px 0 6px;font-size:14px;color:#16304A">{0}</h4>' -f (Get-HtmlEncoded $sec.title))) }
-                [void]$sb.AppendLine('<table><tr><th>Контрагент</th><th style="width:20%">Сумма</th><th style="width:28%">Признаки</th></tr>')
+                [void]$sb.AppendLine('<table><tr><th>Контрагент</th><th style="width:15%">ИНН</th><th style="width:18%">Сумма</th><th style="width:27%">Признаки</th></tr>')
                 foreach ($c in $sec.list) {
                     $rt = [string]$c.riskText
                     if (-not $rt) { $rt = [string]($c.flags -join ', ') }
-                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded $c.name), (Format-MoneyShort $c.amount), (Get-HtmlEncoded $rt)))
+                    $cInn = [string]$c.inn
+                    if (-not $cInn) { $cInn = '—' }
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f (Get-HtmlEncoded $c.name), (Get-HtmlEncoded $cInn), (Format-MoneyShort $c.amount), (Get-HtmlEncoded $rt)))
                 }
                 [void]$sb.AppendLine('</table>')
             }

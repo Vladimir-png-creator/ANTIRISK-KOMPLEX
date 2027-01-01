@@ -82,6 +82,25 @@ function Format-MonthRu {
     return $Month
 }
 
+# Месяц 'YYYY-MM' -> 'MM.YYYY' (как в «Анализе банковской выписки»: 01.2026).
+function Format-MonthDot {
+    param([string]$Month)
+    if ($Month -match '^(\d{4})-(\d{2})$') { return ($Matches[2] + '.' + $Matches[1]) }
+    return $Month
+}
+
+# Русское склонение после числа: 1 дело, 2 дела, 5 дел.
+function Format-RuPlural {
+    param([int]$N, [string]$One, [string]$Few, [string]$Many)
+    $n = [math]::Abs($N)
+    $mod100 = $n % 100
+    $mod10 = $n % 10
+    if ($mod100 -ge 11 -and $mod100 -le 19) { return ([string]$N + ' ' + $Many) }
+    if ($mod10 -eq 1) { return ([string]$N + ' ' + $One) }
+    if ($mod10 -ge 2 -and $mod10 -le 4) { return ([string]$N + ' ' + $Few) }
+    return ([string]$N + ' ' + $Many)
+}
+
 function Get-Sha256 {
     param([string]$Text)
     $sha = [System.Security.Cryptography.SHA256]::Create()

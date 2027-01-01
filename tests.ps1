@@ -1024,6 +1024,76 @@ $ok61 = ($page61 -match 'Проверка физических лиц по ис�
         ($page61 -match 'ответчик — 2 дел') -and ($rep61 -match 'ответчик — 2 дел')
 Assert-Case 'TC-61' 'Результаты проверки физлиц по источникам выводятся в WEB-странице и в отчёте (PDF)' $ok61 ("страница=" + ($page61 -match 'Проверка физических лиц по источникам') + ", отчёт=" + ($rep61 -match 'Проверка физических лиц по источникам'))
 
+# ---------------- TC-62: очищенная выручка — операции для вкладки «По операциям» ----------------
+$inOps62 = @($cr52.inOps)
+$exOps62 = @($cr52.excludedOps)
+$op62in = $inOps62 | Where-Object { [double]$_.amount -eq 1000 } | Select-Object -First 1
+$op62ex = $exOps62 | Where-Object { [double]$_.amount -eq 5000 } | Select-Object -First 1
+$op62tech = $exOps62 | Where-Object { [double]$_.amount -eq 300 } | Select-Object -First 1
+$ok62 = ($inOps62.Count -eq 3) -and ($exOps62.Count -eq 2) -and ($null -ne $op62in) -and ($null -ne $op62ex) -and ($null -ne $op62tech) -and
+        ([string]$op62in.date -eq '2026-01-10') -and ([string]$op62in.counterparty -eq 'ООО "ЗАКАЗЧИК"') -and
+        ([string]$op62in.purpose -match 'оплата по договору') -and ([double]$op62in.net -eq 1000) -and
+        ([string]$op62ex.reason -match 'не относится к выручке') -and ([string]$op62ex.purpose -match 'кредит') -and
+        ([string]$op62tech.reason -match 'Техническая') -and
+        ([string]$op62ex.counterparty -eq 'ПАО "БАНК"')
+Assert-Case 'TC-62' 'Очищенная выручка: списки операций (inOps / excludedOps) с датой, контрагентом, назначением и причиной' $ok62 ("inOps=" + $inOps62.Count + ", excludedOps=" + $exOps62.Count + ", дата=" + [string]$op62in.date + ", причина=" + [string]$op62ex.reason)
+
+# ---------------- TC-63: WEB — вкладки «По месяцам / По операциям», PDF-отчёт — только по месяцам ----------------
+$r63 = Invoke-FullCheck -Inn '7701234560' -WithStatement $true
+$page63 = ''
+$rep63 = ''
+try {
+    $page63 = [string](Build-CheckPage -Check $r63.check)
+    $rep63 = [string](Build-ReportHtml -Verdict $r63.verdict -Check $r63.check)
+} catch { }
+$ok63page = ($page63 -match 'data-rev="in"') -and ($page63 -match 'data-view="ops"') -and
+            ($page63 -match 'id="rev-in-ops"') -and ($page63 -match 'id="rev-out-ops"') -and
+            ($page63 -match 'По операциям') -and ($page63 -match 'Причина исключения') -and
+            ($page63 -match 'rev-tab') -and ($page63 -match 'data-rev="out"')
+$ok63rep = ($rep63 -match 'Очищенная выручка по месяцам') -and ($rep63 -match 'Исключено из очищенной выручки') -and
+           (-not ($rep63 -match 'По операциям')) -and (-not ($rep63 -match 'Причина исключения')) -and
+           (-not ($rep63 -match 'rev-in-ops'))
+Assert-Case 'TC-63' 'WEB: вкладки «По месяцам / По операциям»; PDF-отчёт: только помесячные таблицы' ($ok63page -and $ok63rep) ("страница=" + $ok63page + ", отчёт=" + $ok63rep)
+
+# ---------------- TC-64: кросс-проверка — колонка ИНН в WEB и отчёте ----------------
+$r64 = Invoke-FullCheck -Inn '7701234560' -WithStatement $true
+$cc64 = @{
+    incoming = @(@{ name = 'ПАО "СБЕРБАНК"'; inn = '7707083893'; amount = 1000000; count = 3; riskText = 'Низкий риск: проверен, признаков не выявлено'; flags = @(); riskLevel = 'low'; riskScore = 0; checked = $true })
+    outgoing = @(
+        @{ name = 'ООО "КАРКАДЕ"'; inn = '3666000000'; amount = 500000; count = 2; riskText = 'Низкий риск: проверен, признаков не выявлено'; flags = @(); riskLevel = 'low'; riskScore = 0; checked = $true },
+        @{ name = 'КАРАПУЗ МИХАИЛ ВИТАЛЬЕВИЧ'; inn = ''; amount = 100000; count = 1; riskText = 'Не проверялся: нет ИНН'; flags = @(); riskLevel = 'unknown'; riskScore = 0; checked = $false }
+    )
+}
+if ($null -ne $r64.verdict.statement) { $r64.verdict.statement.crossCheck = $cc64 }
+$page64 = ''; $rep64 = ''
+try {
+    $page64 = [string](Build-CheckPage -Check $r64.check)
+    $rep64 = [string](Build-ReportHtml -Verdict $r64.verdict -Check $r64.check)
+} catch { }
+$ok64 = ($page64 -match 'Кросс-проверка контрагентов по рискам') -and ($page64 -match '>ИНН<') -and
+        ($page64 -match '7707083893') -and ($page64 -match '3666000000') -and ($page64 -match 'КАРАПУЗ') -and
+        ($rep64 -match 'Кросс-проверка контрагентов по рискам') -and ($rep64 -match '>ИНН<') -and
+        ($rep64 -match '7707083893') -and ($rep64 -match '3666000000')
+Assert-Case 'TC-64' 'Кросс-проверка контрагентов: колонка ИНН в WEB-странице и в отчёте (PDF)' $ok64 ("страница=" + ($page64 -match '>ИНН<') + ", отчёт=" + ($rep64 -match '>ИНН<') + ", Сбербанк=" + ($page64 -match '7707083893'))
+
+# ---------------- TC-65: блок «Описание организации и основные показатели» перед «Связанными физическими лицами» ----------------
+$r65 = Invoke-FullCheck -Inn '7701234560' -WithStatement $true
+$page65 = ''; $rep65 = ''
+try {
+    $page65 = [string](Build-CheckPage -Check $r65.check)
+    $rep65 = [string](Build-ReportHtml -Verdict $r65.verdict -Check $r65.check)
+} catch { }
+$iDesc65 = $page65.IndexOf('Описание организации и основные показатели')
+$iPers65 = $page65.IndexOf('Связанные физические лица')
+$ok65 = ($iDesc65 -ge 0) -and ($iPers65 -gt $iDesc65) -and
+        ($page65 -match 'Вектор-Логистика — организация') -and
+        ($page65 -match 'Деятельность автомобильного грузового транспорта') -and
+        ($page65 -match 'ОГРН') -and ($page65 -match 'Уставный капитал') -and
+        ($page65 -match 'Основные показатели') -and ($page65 -match 'Смирнов Андрей Петрович') -and
+        ($rep65 -match 'Кто проверялся') -and ($rep65 -match 'Вектор-Логистика — организация') -and
+        ($rep65 -match 'Основные показатели') -and ($rep65 -match 'Дата регистрации')
+Assert-Case 'TC-65' 'Описание организации и основные показатели выводятся перед связанными физическими лицами в WEB и в отчёте (PDF)' $ok65 ("WEB: блок=" + ($iDesc65 -ge 0) + ", до связанных лиц=" + ($iPers65 -gt $iDesc65) + ", сводка=" + ($page65 -match 'Вектор-Логистика — организация') + "; PDF: показатели=" + ($rep65 -match 'Основные показатели'))
+
 # ---------------- итог ----------------
 Write-Host ""
 Write-Host ("  " + ('-' * 70)) -ForegroundColor DarkGray

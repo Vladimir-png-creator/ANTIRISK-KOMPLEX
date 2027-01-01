@@ -76,7 +76,7 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.6.0' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.7.0' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
         if ($null -ne $Headers) {
@@ -179,7 +179,7 @@ function Invoke-Checko {
         }
     }
 
-    $r = Invoke-ExternalHttp -Url $url -TimeoutSec 40
+    $r = Invoke-ExternalHttp -Url $url -TimeoutSec 20
     if (-not $r.ok) { return $null }
     $j = $null
     try { $j = $r.text | ConvertFrom-Json } catch { return $null }
@@ -474,7 +474,7 @@ function Connect-BankCheckup {
 
     $jar = New-Object System.Net.CookieContainer
     $body = 'username={0}&password={1}' -f [Uri]::EscapeDataString($email), [Uri]::EscapeDataString($password)
-    $r = Invoke-ExternalHttp -Url ($script:BankCheckupBase + '/api/auth/jwt/login') -Method 'POST' -Body $body -ContentType 'application/x-www-form-urlencoded' -Cookies $jar -TimeoutSec 40
+    $r = Invoke-ExternalHttp -Url ($script:BankCheckupBase + '/api/auth/jwt/login') -Method 'POST' -Body $body -ContentType 'application/x-www-form-urlencoded' -Cookies $jar -TimeoutSec 15
     if (-not $r.ok) { return $null }
 
     $hasCookie = $false
@@ -493,13 +493,13 @@ function Connect-BankCheckup {
 # затем ждём статус completed и читаем versions[0].registry. Возвращает registry
 # (hashtable) или $null.
 function Get-BankCheckupRegistry {
-    param([string]$Inn, [int]$TimeoutSec = 60)
+    param([string]$Inn, [int]$TimeoutSec = 25)
 
     $jar = Connect-BankCheckup
     if ($null -eq $jar) { return $null }
 
     $body = @{ identifier = $Inn; country = 'RU' } | ConvertTo-Json -Compress
-    $r = Invoke-ExternalHttp -Url ($script:BankCheckupBase + '/api/inn-checks') -Method 'POST' -Body $body -ContentType 'application/json' -Cookies $jar -TimeoutSec 40
+    $r = Invoke-ExternalHttp -Url ($script:BankCheckupBase + '/api/inn-checks') -Method 'POST' -Body $body -ContentType 'application/json' -Cookies $jar -TimeoutSec 20
     if (-not $r.ok) {
         if ($r.status -eq 401) { Reset-BankCheckupSession }
         return $null
@@ -520,7 +520,7 @@ function Get-BankCheckupRegistry {
     $deadline = [datetime]::Now.AddSeconds($TimeoutSec)
     while ($null -eq $check -and [datetime]::Now -lt $deadline) {
         Start-Sleep -Milliseconds 1500
-        $g = Invoke-ExternalHttp -Url ($script:BankCheckupBase + '/api/inn-checks/' + $checkId) -Method 'GET' -Cookies $jar -TimeoutSec 30
+        $g = Invoke-ExternalHttp -Url ($script:BankCheckupBase + '/api/inn-checks/' + $checkId) -Method 'GET' -Cookies $jar -TimeoutSec 15
         if (-not $g.ok) {
             if ($g.status -eq 401) { Reset-BankCheckupSession; return $null }
             continue
@@ -769,13 +769,165 @@ function Merge-BankCheckupEnrich {
 # (fssprus.ru). Если ключ агрегатора не задан или сервис не ответил — запасной
 # путь bank-checkup (см. Merge-BankCheckupRegistry).
 $script:ApiAssistBase = 'https://service.api-assist.com'
+# Кэш ответов API-ASSIST и агрегированных разделов по ИНН (1 час): повторная
+# проверка того же контрагента не ждёт снова все вызовы агрегатора.
+$script:ApiAssistCacheTtlSec = 3600
+$script:ApiAssistSourcesTtlSec = 3600
+$script:ApiAssistNoCache = $false
+$script:ApiAssistNoParallel = $false
+
+# Истинно, если Invoke-ApiAssistGet — настоящая функция из этого файла, а не
+# тестовый mock (mock определяется в tests.ps1). Для mock параллельный режим
+# и кэш отключаются, чтобы тесты работали с подменёнными ответами.
+function Test-ApiAssistRealFunction {
+    if ($script:ApiAssistNoParallel) { return $false }
+    $cmd = Get-Command Invoke-ApiAssistGet -ErrorAction SilentlyContinue
+    if ($null -eq $cmd -or $null -eq $cmd.ScriptBlock) { return $false }
+    $file = [string]$cmd.ScriptBlock.File
+    if (-not $file) { return $false }
+    return ([System.IO.Path]::GetFileName($file) -ieq 'fallback_sources.ps1')
+}
+
+# Параллельная загрузка деталей арбитражных дел (details_by_number) в нескольких
+# runspace: до 5 потоков, каждый обрабатывает свою часть номеров дел.
+# Возвращает hashtable «номер дела -> ответ API» или $null, если параллельный
+# режим недоступен (тогда вызывающий код идёт последовательным путём).
+function Get-ApiAssistArbitrationDetailsParallel {
+    param([string[]]$CaseNumbers)
+    $map = @{}
+    if ($null -eq $CaseNumbers -or $CaseNumbers.Count -eq 0) { return $map }
+    if (-not (Test-ApiAssistRealFunction)) { return $null }
+    $root = $script:AppRoot
+    if ([string]::IsNullOrWhiteSpace($root)) { $root = Split-Path -Parent $PSScriptRoot }
+    $workers = [Math]::Min(5, $CaseNumbers.Count)
+    $lists = @()
+    for ($i = 0; $i -lt $workers; $i++) { $lists += ,(New-Object System.Collections.ArrayList) }
+    for ($i = 0; $i -lt $CaseNumbers.Count; $i++) { [void]$lists[$i % $workers].Add([string]$CaseNumbers[$i]) }
+    $jobs = @()
+    foreach ($lst in $lists) {
+        if ($lst.Count -eq 0) { continue }
+        $joined = ($lst.ToArray() -join '|')
+        try {
+            $ps = [System.Management.Automation.PowerShell]::Create()
+            $sb = {
+                param($Root, $NumbersStr)
+                $script:AppRoot = $Root
+                . (Join-Path $Root 'lib\common.ps1')
+                . (Join-Path $Root 'lib\store.ps1')
+                . (Join-Path $Root 'lib\sources.ps1')
+                . (Join-Path $Root 'lib\fallback_sources.ps1')
+                $script:ApiAssistNoParallel = $true
+                $script:ApiAssistNoCache = $true
+                $nums = @($NumbersStr -split '\|')
+                $res = @{}
+                foreach ($n in $nums) {
+                    if ([string]::IsNullOrWhiteSpace($n)) { continue }
+                    $r = $null
+                    try { $r = Invoke-ApiAssistGet -Path '/parser/arbitr_api/details_by_number' -Query @{ CaseNumber = $n } -TimeoutSec 15 } catch { $r = $null }
+                    if ($null -ne $r) { $res[[string]$n] = $r }
+                }
+                if ($res.Count -eq 0) { return '' }
+                return ($res | ConvertTo-Json -Depth 15 -Compress)
+            }
+            [void]$ps.AddScript($sb).AddArgument($root).AddArgument($joined)
+            $handle = $ps.BeginInvoke()
+            $jobs += @{ ps = $ps; handle = $handle }
+        } catch { }
+    }
+    foreach ($j in $jobs) {
+        try {
+            if ($j.handle.AsyncWaitHandle.WaitOne(60000)) {
+                $out = $j.ps.EndInvoke($j.handle)
+                if ($null -ne $out -and $out.Count -gt 0) {
+                    $txt = [string]$out[0]
+                    if ($txt) {
+                        try {
+                            $h = ConvertTo-HashtableDeep ($txt | ConvertFrom-Json)
+                            if ($h -is [System.Collections.IDictionary]) {
+                                foreach ($k in @($h.Keys)) { $map[[string]$k] = $h[$k] }
+                            }
+                        } catch { }
+                    }
+                }
+            } else { try { $j.ps.Stop() } catch { } }
+        } catch { }
+        finally { try { $j.ps.Dispose() } catch { } }
+    }
+    return $map
+}
+
+# Параллельный опрос трёх разделов API-ASSIST по юрлицу (арбитраж, ФССП, ЕФРСБ):
+# три runspace работают одновременно, итог — hashtable { arb; enf; fed }.
+function Get-ApiAssistSourcesParallel {
+    param([string]$Inn)
+    $result = @{ arb = $null; enf = $null; fed = $null }
+    $root = $script:AppRoot
+    if ([string]::IsNullOrWhiteSpace($root)) { $root = Split-Path -Parent $PSScriptRoot }
+    $jobs = @()
+    foreach ($mode in @('arb', 'enf', 'fed')) {
+        try {
+            $ps = [System.Management.Automation.PowerShell]::Create()
+            $sb = {
+                param($Root, $Mode, $Inn)
+                $script:AppRoot = $Root
+                . (Join-Path $Root 'lib\common.ps1')
+                . (Join-Path $Root 'lib\store.ps1')
+                . (Join-Path $Root 'lib\sources.ps1')
+                . (Join-Path $Root 'lib\fallback_sources.ps1')
+                $script:ApiAssistNoCache = $true
+                if ($Mode -ne 'arb') { $script:ApiAssistNoParallel = $true }
+                $r = $null
+                if ($Mode -eq 'arb') { $r = Get-ApiAssistArbitration -Inn $Inn }
+                elseif ($Mode -eq 'enf') { $r = Get-ApiAssistEnforcements -Inn $Inn }
+                elseif ($Mode -eq 'fed') { $r = Get-ApiAssistFedresurs -Inn $Inn }
+                if ($null -eq $r) { return '' }
+                return ($r | ConvertTo-Json -Depth 15 -Compress)
+            }
+            [void]$ps.AddScript($sb).AddArgument($root).AddArgument($mode).AddArgument($Inn)
+            $handle = $ps.BeginInvoke()
+            $jobs += @{ mode = $mode; ps = $ps; handle = $handle }
+        } catch { }
+    }
+    foreach ($j in $jobs) {
+        try {
+            if ($j.handle.AsyncWaitHandle.WaitOne(90000)) {
+                $out = $j.ps.EndInvoke($j.handle)
+                if ($null -ne $out -and $out.Count -gt 0) {
+                    $txt = [string]$out[0]
+                    if ($txt) {
+                        try { $result[$j.mode] = ConvertTo-HashtableDeep ($txt | ConvertFrom-Json) } catch { }
+                    }
+                }
+            } else { try { $j.ps.Stop() } catch { } }
+        } catch { }
+        finally { try { $j.ps.Dispose() } catch { } }
+    }
+    return $result
+}
 
 # GET к API-ASSIST. Возвращает hashtable ответа или $null при ошибке/без ключа.
-# Ключ в URL не логируется.
+# Ключ в URL не логируется. Успешные ответы кэшируются на 1 час (если не
+# отключено флагом ApiAssistNoCache — так делают фоновые runspace-потоки).
 function Invoke-ApiAssistGet {
-    param([string]$Path, [hashtable]$Query = @{}, [int]$TimeoutSec = 40)
+    param([string]$Path, [hashtable]$Query = @{}, [int]$TimeoutSec = 15)
     $key = Get-ApiKey 'aggregator'
     if ([string]::IsNullOrWhiteSpace($key)) { return $null }
+
+    $cacheKey = ''
+    if (-not $script:ApiAssistNoCache) {
+        $cks = @('apiassist:' + $Path)
+        foreach ($qk in @($Query.Keys | Sort-Object)) {
+            $qv = $Query[$qk]
+            if ($null -eq $qv) { continue }
+            $cks += ([string]$qk + '=' + [string]$qv)
+        }
+        $cacheKey = ($cks -join '|')
+        try {
+            $cached = Get-Cached -Key $cacheKey -TtlSeconds $script:ApiAssistCacheTtlSec
+            if ($null -ne $cached) { return (ConvertTo-HashtableDeep $cached) }
+        } catch { }
+    }
+
     $parts = New-Object System.Collections.ArrayList
     [void]$parts.Add('key=' + [uri]::EscapeDataString($key))
     foreach ($k in @($Query.Keys)) {
@@ -791,6 +943,7 @@ function Invoke-ApiAssistGet {
     if ($null -eq $h) { return $null }
     $err = Get-Prop $h 'error'
     if ($null -ne $err -and ([string]$err) -ne '') { return $null }
+    if ($cacheKey) { try { Set-Cached -Key $cacheKey -Value $h } catch { } }
     return $h
 }
 
@@ -820,11 +973,11 @@ function Get-ApiAssistArbitration {
         $page++
     }
 
-    $items = New-Object System.Collections.ArrayList
-    $dCount = 0; $dSum = 0.0; $dActive = 0; $pCount = 0; $pSum = 0.0; $totalClaim = 0.0
+    # 2) роли и список дел, по которым нужны детали (сумма иска, состояние)
+    $caseInfos = @()
+    $needNumbers = @()
     $detailsLeft = [Math]::Max(0, $MaxDetails)
     foreach ($c in $cases) {
-        # роль: наш ИНН в ответчиках или истцах
         $isDef = $false; $isPl = $false
         foreach ($p in (Get-PropList $c 'Respondents')) {
             if ($null -ne $p -and ((([string](Get-Prop $p 'Inn')) -replace '\D', '')) -eq $inn) { $isDef = $true }
@@ -834,12 +987,34 @@ function Get-ApiAssistArbitration {
         }
         $role = 'other'
         if ($isDef) { $role = 'defendant' } elseif ($isPl) { $role = 'plaintiff' }
-
-        $claim = 0.0; $outcome = ''; $active = $false
         $number = [string](Get-Prop $c 'CaseNumber')
+        $needDet = $false
         if ($number -and ($isDef -or $isPl) -and $detailsLeft -gt 0) {
             $detailsLeft--
-            $det = Invoke-ApiAssistGet -Path '/parser/arbitr_api/details_by_number' -Query @{ CaseNumber = $number }
+            $needDet = $true
+            $needNumbers += $number
+        }
+        $caseInfos += @{ c = $c; role = $role; number = $number; needDet = $needDet }
+    }
+
+    # 3) детали: параллельный пул (реальный API) или последовательно (mock/тесты)
+    $detailsMap = $null
+    if (($needNumbers.Count -gt 1) -and (Test-ApiAssistRealFunction)) {
+        $detailsMap = Get-ApiAssistArbitrationDetailsParallel -CaseNumbers $needNumbers
+    }
+
+    $items = New-Object System.Collections.ArrayList
+    $dCount = 0; $dSum = 0.0; $dActive = 0; $pCount = 0; $pSum = 0.0; $totalClaim = 0.0
+    foreach ($ci in $caseInfos) {
+        $c = $ci.c; $role = $ci.role; $number = $ci.number
+        $claim = 0.0; $outcome = ''; $active = $false
+        if ($ci.needDet) {
+            $det = $null
+            if ($null -ne $detailsMap) {
+                if ($detailsMap.ContainsKey([string]$number)) { $det = $detailsMap[[string]$number] }
+            } elseif ($number) {
+                $det = Invoke-ApiAssistGet -Path '/parser/arbitr_api/details_by_number' -Query @{ CaseNumber = $number } -TimeoutSec 15
+            }
             if ($null -ne $det) {
                 $dc = $null
                 foreach ($x in (Get-PropList $det 'Cases')) { if ($null -ne $x) { $dc = $x; break } }
@@ -1020,9 +1195,36 @@ function Invoke-AggregatorSources {
     $res = @{ ok = $false; arbOk = $false; enfOk = $false; fedOk = $false }
     if ($null -eq $Company) { return $res }
     $arb = $null; $enf = $null; $fed = $null
-    try { $arb = Get-ApiAssistArbitration -Inn $Inn } catch { $arb = $null }
-    try { $enf = Get-ApiAssistEnforcements -Inn $Inn } catch { $enf = $null }
-    try { $fed = Get-ApiAssistFedresurs -Inn $Inn } catch { $fed = $null }
+
+    $realFn = Test-ApiAssistRealFunction
+    $innKey = ([string]$Inn -replace '\s', '').Trim()
+    $cacheKey = 'aggsrc:' + $innKey
+    $cached = $null
+    if ($realFn) {
+        try { $cached = Get-Cached -Key $cacheKey -TtlSeconds $script:ApiAssistSourcesTtlSec } catch { $cached = $null }
+    }
+    if ($null -ne $cached -and ($cached -is [System.Collections.IDictionary])) {
+        $arb = Get-Prop $cached 'arb'
+        $enf = Get-Prop $cached 'enf'
+        $fed = Get-Prop $cached 'fed'
+    } else {
+        if ($realFn) {
+            $par = Get-ApiAssistSourcesParallel -Inn $Inn
+            if ($null -ne $par) {
+                $arb = Get-Prop $par 'arb'
+                $enf = Get-Prop $par 'enf'
+                $fed = Get-Prop $par 'fed'
+            }
+        } else {
+            try { $arb = Get-ApiAssistArbitration -Inn $Inn } catch { $arb = $null }
+            try { $enf = Get-ApiAssistEnforcements -Inn $Inn } catch { $enf = $null }
+            try { $fed = Get-ApiAssistFedresurs -Inn $Inn } catch { $fed = $null }
+        }
+        if ($realFn -and ($null -ne $arb -or $null -ne $enf -or $null -ne $fed)) {
+            try { Set-Cached -Key $cacheKey -Value @{ arb = $arb; enf = $enf; fed = $fed } } catch { }
+        }
+    }
+
     if ($null -ne $arb) { $Company['legalCases'] = $arb; $res.arbOk = $true }
     if ($null -ne $enf) { $Company['enforcements'] = $enf; $res.enfOk = $true }
     if ($null -ne $fed) {

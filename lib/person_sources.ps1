@@ -115,11 +115,11 @@ function Test-PersonRosfin {
     $resp = $null
     try {
         $jar = New-Object System.Net.CookieContainer
-        [void](Invoke-ExternalHttp -Url $script:PersonFedsfmListUrl -Method 'GET' -Cookies $jar -TimeoutSec 15)
+        [void](Invoke-ExternalHttp -Url $script:PersonFedsfmListUrl -Method 'GET' -Cookies $jar -TimeoutSec 10)
         $body = (@{ rowIndex = 0; pageLength = 50; searchText = $query } | ConvertTo-Json -Compress)
         $resp = Invoke-ExternalHttp -Url $script:PersonFedsfmSearchUrl -Method 'POST' -Body $body `
             -ContentType 'application/json' -Cookies $jar `
-            -Headers @{ 'X-Requested-With' = 'XMLHttpRequest' } -TimeoutSec 20
+            -Headers @{ 'X-Requested-With' = 'XMLHttpRequest' } -TimeoutSec 15
     } catch {
         return New-PersonSourceOutcome -Key 'rosfin' -Title $title -Status 'error' `
             -Detail ('Росфинмониторинг недоступен: ' + $_.Exception.Message) -Link $link -Query $Fio
@@ -186,7 +186,7 @@ function Test-PersonForeignAgent {
     $body = (@{ offset = 0; limit = 200; search = $parts.last.ToLower() } | ConvertTo-Json -Compress)
     $resp = $null
     try {
-        $resp = Invoke-ExternalHttp -Url $url -Method 'POST' -Body $body -ContentType 'application/json' -TimeoutSec 20
+        $resp = Invoke-ExternalHttp -Url $url -Method 'POST' -Body $body -ContentType 'application/json' -TimeoutSec 15
     } catch {
         return New-PersonSourceOutcome -Key 'foreign_agent' -Title $title -Status 'error' `
             -Detail ('Реестр иноагентов недоступен: ' + $_.Exception.Message) -Link $link -Query $Fio
@@ -243,7 +243,7 @@ function Test-PersonRdl {
     $resp = $null
     try {
         $jar = New-Object System.Net.CookieContainer
-        $opened = Invoke-ExternalHttp -Url $script:PersonRdlPage -Method 'GET' -Cookies $jar -TimeoutSec 20
+        $opened = Invoke-ExternalHttp -Url $script:PersonRdlPage -Method 'GET' -Cookies $jar -TimeoutSec 10
         if ($null -eq $opened -or -not $opened.ok) {
             $why = 'сервис ФНС недоступен'
             if ($null -ne $opened -and $opened.status -gt 0) { $why = 'HTTP ' + [string]$opened.status }
@@ -253,7 +253,7 @@ function Test-PersonRdl {
         $body = ConvertTo-PersonFormBody @{ query = $Fio; page = '1'; pageSize = '10' }
         $resp = Invoke-ExternalHttp -Url $script:PersonRdlApi -Method 'POST' -Body $body `
             -ContentType 'application/x-www-form-urlencoded' -Cookies $jar `
-            -Headers @{ 'X-Requested-With' = 'XMLHttpRequest'; 'Referer' = $script:PersonRdlPage } -TimeoutSec 25
+            -Headers @{ 'X-Requested-With' = 'XMLHttpRequest'; 'Referer' = $script:PersonRdlPage } -TimeoutSec 15
     } catch {
         return New-PersonSourceOutcome -Key 'rdl' -Title $title -Status 'error' `
             -Detail ('РДЛ: ошибка запроса — ' + $_.Exception.Message) -Link $link -Query $Fio
@@ -346,7 +346,7 @@ function Test-PersonRom {
     $resp = $null
     try {
         $jar = New-Object System.Net.CookieContainer
-        $opened = Invoke-ExternalHttp -Url $script:PersonRomPage -Method 'GET' -Cookies $jar -TimeoutSec 20
+        $opened = Invoke-ExternalHttp -Url $script:PersonRomPage -Method 'GET' -Cookies $jar -TimeoutSec 10
         if ($null -eq $opened -or -not $opened.ok) {
             $why = 'сервис ФНС недоступен'
             if ($null -ne $opened -and $opened.status -gt 0) { $why = 'HTTP ' + [string]$opened.status }
@@ -356,7 +356,7 @@ function Test-PersonRom {
         $body = ConvertTo-PersonFormBody @{ query = $digits; page = '1'; pageSize = '10' }
         $resp = Invoke-ExternalHttp -Url $script:PersonRomApi -Method 'POST' -Body $body `
             -ContentType 'application/x-www-form-urlencoded' -Cookies $jar `
-            -Headers @{ 'X-Requested-With' = 'XMLHttpRequest'; 'Referer' = $script:PersonRomPage } -TimeoutSec 25
+            -Headers @{ 'X-Requested-With' = 'XMLHttpRequest'; 'Referer' = $script:PersonRomPage } -TimeoutSec 15
     } catch {
         return New-PersonSourceOutcome -Key 'rom' -Title $title -Status 'error' `
             -Detail ('РОМ: ошибка запроса — ' + $_.Exception.Message) -Link $link -Query $Inn
@@ -442,7 +442,7 @@ function Get-PersonFsspApi {
     if (-not [string]::IsNullOrWhiteSpace($parts.middle)) { $q['patronymic'] = $parts.middle }
 
     $resp = $null
-    try { $resp = Invoke-ApiAssistGet -Path '/parser/fssp_api/search_fiz' -Query $q -TimeoutSec 40 } catch { $resp = $null }
+    try { $resp = Invoke-ApiAssistGet -Path '/parser/fssp_api/search_fiz' -Query $q -TimeoutSec 15 } catch { $resp = $null }
     if ($null -eq $resp) {
         return New-PersonSourceOutcome -Key 'fssp' -Title $title -Status 'error' `
             -Detail 'API-ASSIST (ФССП) не ответил на запрос' -Link $link -Query ($Fio + ', ' + $dobParam)
@@ -538,7 +538,7 @@ function Get-PersonFedresursApi {
     }
 
     $resp = $null
-    try { $resp = Invoke-ApiAssistGet -Path '/parser/fedresurs_api/search_fiz' -Query $q -TimeoutSec 40 } catch { $resp = $null }
+    try { $resp = Invoke-ApiAssistGet -Path '/parser/fedresurs_api/search_fiz' -Query $q -TimeoutSec 15 } catch { $resp = $null }
     if ($null -eq $resp) {
         return New-PersonSourceOutcome -Key 'fedresurs' -Title $title -Status 'error' `
             -Detail 'API-ASSIST (ЕФРСБ) не ответил на запрос' -Link $link -Query ($(if ($digits.Length -eq 12) { $digits } else { $Fio }))
@@ -619,7 +619,7 @@ function Get-PersonArbitrCaseDetail {
     $out = @{ state = ''; sum = 0.0; active = $false }
     if ([string]::IsNullOrWhiteSpace($CaseNumber)) { return $out }
     $det = $null
-    try { $det = Invoke-ApiAssistGet -Path '/parser/arbitr_api/details_by_number' -Query @{ CaseNumber = $CaseNumber } -TimeoutSec 30 } catch { $det = $null }
+    try { $det = Invoke-ApiAssistGet -Path '/parser/arbitr_api/details_by_number' -Query @{ CaseNumber = $CaseNumber } -TimeoutSec 15 } catch { $det = $null }
     if ($null -eq $det) { return $out }
     $dc = $null
     foreach ($x in (Get-PropList $det 'Cases')) { if ($null -ne $x) { $dc = $x; break } }
@@ -666,7 +666,7 @@ function Get-PersonArbitrationApi {
         $q = @{ Inn = $searchVal; InnType = 'Any' }
         if ($page -gt 1) { $q['page'] = $page }
         $resp = $null
-        try { $resp = Invoke-ApiAssistGet -Path '/parser/arbitr_api/search' -Query $q -TimeoutSec 40 } catch { $resp = $null }
+        try { $resp = Invoke-ApiAssistGet -Path '/parser/arbitr_api/search' -Query $q -TimeoutSec 15 } catch { $resp = $null }
         if ($null -eq $resp) {
             if ($page -eq 1) {
                 return New-PersonSourceOutcome -Key 'arbitration' -Title $title -Status 'error' `
@@ -766,7 +766,7 @@ function Get-PersonChekoRegistries {
     if ($digits.Length -ne 12) { return $res }
 
     $r = $null
-    try { $r = Invoke-ExternalHttp -Url ('https://checko.ru/person/' + $digits) -Method 'GET' -TimeoutSec 20 } catch { return $res }
+    try { $r = Invoke-ExternalHttp -Url ('https://checko.ru/person/' + $digits) -Method 'GET' -TimeoutSec 10 } catch { return $res }
     if ($null -eq $r -or -not $r.ok) { return $res }
     $body = [string]$r.text
     if ([string]::IsNullOrWhiteSpace($body) -or $body.Length -lt 3000) { return $res }

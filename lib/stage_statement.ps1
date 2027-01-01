@@ -317,6 +317,9 @@ function Get-CleanRevenue {
         $dt = ConvertTo-DateOrNull (Get-Prop $o 'date')
         $mk = ''
         if ($null -ne $dt) { $mk = $dt.ToString('yyyy-MM') }
+        $opDate = [string](Get-Prop $o 'date')
+        $cp = [string](Get-Prop $o 'counterparty')
+        $cpInn = [string](Get-Prop $o 'counterpartyInn')
 
         if ($dir -ne 'in') {
             if ($dir -eq 'out' -and ((Test-BuyerRefund $purpose) -or (Test-BuyerBonus $purpose))) {
@@ -337,12 +340,18 @@ function Get-CleanRevenue {
             $reason = 'Категория не относится к выручке (не товары/услуги, не эквайринг, не наличные)'
         }
         if ($reason) {
-            [void]$excludedOps.Add(@{ category = $cat; amount = $amt; month = $mk; reason = $reason })
+            [void]$excludedOps.Add(@{
+                category = $cat; amount = $amt; month = $mk; reason = $reason
+                date = $opDate; counterparty = $cp; counterpartyInn = $cpInn; purpose = $purpose
+            })
             continue
         }
         $vat = [Math]::Min((Get-PurposeVatAmount $purpose), $amt)
         $net = [math]::Round($amt - $vat, 2)
-        [void]$inOps.Add(@{ category = $cat; amount = $amt; vat = $vat; net = $net; month = $mk })
+        [void]$inOps.Add(@{
+            category = $cat; amount = $amt; vat = $vat; net = $net; month = $mk
+            date = $opDate; counterparty = $cp; counterpartyInn = $cpInn; purpose = $purpose
+        })
     }
 
     $gross = 0.0; $vatTotal = 0.0; $cash = 0.0
@@ -399,6 +408,8 @@ function Get-CleanRevenue {
         excluded           = [math]::Round($excludedTotal, 2)
         excludedShare      = [math]::Round($share, 4)
         inOpsCount         = $inOps.Count
+        inOps              = @($inOps.ToArray())
+        excludedOps        = @($excludedOps.ToArray())
         monthlyIn          = $monthlyIn
         monthlyExcluded    = $monthlyExcluded
         declaredRevenue    = 0.0

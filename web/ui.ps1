@@ -1,7 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 # CSS и общие элементы интерфейса (в стиле «АНТИРИСК ДЛЯ РАБОТЫ»).
 
-$script:AppVersion = '2.6.0'
+$script:AppVersion = '2.7.0'
 $script:UpdateRepo = 'Vladimir-png-creator/ANTIRISK-KOMPLEX'
 $script:UpdateApiUrl = 'https://api.github.com/repos/' + $script:UpdateRepo + '/releases/latest'
 $script:UpdateReleasesUrl = 'https://github.com/' + $script:UpdateRepo + '/releases'
@@ -109,6 +109,31 @@ th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#486076;fo
 .legal-back{margin:20px 0 0}
 .row{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
 .row .grow{flex:1}
+/* очищенная выручка: вкладки «По месяцам / По операциям» */
+.rev-block{border-top:1px solid #E6EBF1;margin-top:16px;padding-top:8px}
+.rev-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:6px 0 4px}
+.rev-tabs{display:inline-flex;gap:6px}
+.rev-tab{background:#fff;color:var(--brand-dark);border:1.5px solid var(--line);border-radius:8px;padding:5px 12px;font-size:12px;font-weight:600;line-height:1.2}
+.rev-tab:hover{background:#F2F6FB}
+.rev-tab.active{background:var(--brand-dark);color:#fff;border-color:var(--brand-dark)}
+@media print{.rev-tabs{display:none}.rev-area{display:block !important}}
+
+/* описание организации: реквизиты в три колонки и плитки показателей */
+.org-summary{font-size:14px;line-height:1.65;color:#33414F;background:#F7FAFD;border:1px solid #E6EBF1;border-radius:10px;padding:12px 14px;margin:4px 0 16px}
+.org-req{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:4px}
+.org-col{display:flex;flex-direction:column;gap:10px}
+.org-row{padding-bottom:8px;border-bottom:1px solid #EEF1F5}
+.org-k{font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#486076;margin-bottom:3px}
+.org-v{font-size:13.5px;color:#1A1A1A;line-height:1.45;word-break:break-word}
+.org-v .small{font-size:12px;color:var(--muted)}
+.org-subtitle{margin:18px 0 4px;font-size:14px;color:#16304A}
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:8px 0 4px}
+.org-tile .cap{font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#486076;margin-bottom:4px;line-height:1.3}
+.org-tile .n{font-size:19px;font-weight:700;color:var(--brand-dark);line-height:1.25}
+.org-tile .sub{font-size:12px;color:var(--muted);margin-top:3px;line-height:1.35}
+@media(max-width:760px){.org-req{grid-template-columns:1fr}.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.grid4{grid-template-columns:1fr}}
+@media print{.grid4{grid-template-columns:repeat(4,minmax(0,1fr))}}
 
 /* ---------- подвал ---------- */
 .site-foot{max-width:960px;width:100%;margin:0 auto;padding:0 20px 34px;text-align:center}
