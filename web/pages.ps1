@@ -430,7 +430,26 @@ function Build-CheckPage {
             $defActArb = [int](Get-Prop $arb 'defendantActive')
             $plCntArb = [int](Get-Prop $arb 'plaintiffCount')
             $arbSummary = 'Всего дел: ' + [int](Get-Prop $arb 'total') + '; в качестве ответчика: ' + $defCntArb + ' на сумму ' + (Format-Money $defSumArb) + ' (в производстве: ' + $defActArb + '); в качестве истца: ' + $plCntArb + '.'
-            $arbBlock = '<div class="card"><h3 style="margin-top:0">Судебные споры (арбитраж)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $arbSummary) + '</p><table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>' + $arbRows + '</table><p class="small" style="margin:8px 0 0">Источник: bank-checkup (картотека арбитражных дел).</p></div>'
+            $arbBlock = '<div class="card"><h3 style="margin-top:0">Судебные споры (арбитраж)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $arbSummary) + '</p><div class="table-scroll"><table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>' + $arbRows + '</table></div><p class="small" style="margin:8px 0 0">Источник: bank-checkup (картотека арбитражных дел).</p></div>'
+        }
+    }
+
+    # ---------- исполнительные производства (ФССП): данные bank-checkup ----------
+    $fsspBlock = ''
+    $enf = Get-Prop $v.subject 'enforcements'
+    if ($null -ne $enf -and [bool](Get-Prop $enf 'checked')) {
+        $enfRows = ''
+        foreach ($e in (ConvertTo-List (Get-Prop $enf 'items'))) {
+            if ($null -eq $e) { continue }
+            $enum = [string](Get-Prop $e 'number')
+            $edoc = [string](Get-Prop $e 'document')
+            $numCell = Get-HtmlEncoded $enum
+            if ($edoc -and $enum) { $numCell = '<span title="' + (Get-HtmlEncoded $edoc) + '">' + (Get-HtmlEncoded $enum) + '</span>' }
+            $enfRows += '<tr><td>' + $numCell + '</td><td>' + (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $e 'date')))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $e 'department'))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $e 'subject'))) + '</td><td>' + (Format-Money ([double](Get-Prop $e 'debt'))) + '</td><td>' + (Format-Money ([double](Get-Prop $e 'remaining'))) + '</td></tr>'
+        }
+        if ($enfRows) {
+            $enfSummary = 'Всего производств: ' + [int](Get-Prop $enf 'total') + '; общая задолженность: ' + (Format-Money ([double](Get-Prop $enf 'totalDebt'))) + '; остаток задолженности: ' + (Format-Money ([double](Get-Prop $enf 'remainingDebt'))) + '.'
+            $fsspBlock = '<div class="card"><h3 style="margin-top:0">Исполнительные производства (ФССП)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $enfSummary) + '</p><div class="table-scroll"><table><tr><th>Производство</th><th style="width:10%">Дата</th><th style="width:16%">Подразделение</th><th>Предмет исполнения</th><th style="width:12%">Сумма долга</th><th style="width:12%">Остаток</th></tr>' + $enfRows + '</table></div><p class="small" style="margin:8px 0 0">Источник: bank-checkup (ФССП, исполнительные производства). Наведите на номер производства — документ-основание.</p></div>'
         }
     }
 
@@ -623,7 +642,7 @@ function Build-CheckPage {
 
     # WEB-отчёт: шапка организации + вердикт + связанные лица + индикаторы и т.д.
     # Верхние плашки (навигация и шаги 1–4) на странице отчёта не показываем.
-    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $firedBlock + $cleanBlock + $stmtBlock + $coverageBlock + $adviceBlock + $buttons
+    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $coverageBlock + $adviceBlock + $buttons
     return (Get-PageShell -Title 'Результат проверки' -Content $content -HideNav $true)
 }
 

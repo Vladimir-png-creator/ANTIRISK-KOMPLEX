@@ -75,7 +75,7 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.3.0' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.4.0' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
         if ($Body -ne '') {
@@ -639,14 +639,35 @@ function Merge-BankCheckupRegistry {
     }
     $Company['legalCases'] = $arb
     $out.arbitration = $arb
+    # Исполнительные производства ФССП: bank-checkup отдаёт items: number, date,
+    # department, subject, debt, remaining, document; сводка кладётся в $Company['enforcements'].
+    $enfSum = @{ checked = $false; source = 'bank-checkup'; total = 0; totalDebt = 0.0; remainingDebt = 0.0; items = @() }
     $enf = Get-Prop $Registry 'enforcements'
     if ($null -ne $enf) {
-        $out.enforcements = [int](ConvertTo-NumberOrZero (Get-Prop $enf 'total'))
-        if ($out.enforcements -le 0) {
-            foreach ($it in (Get-PropList $enf 'items')) { if ($null -ne $it) { $out.enforcements++ } }
+        $enfSum.checked = $true
+        $enfSum.total = [int](ConvertTo-NumberOrZero (Get-Prop $enf 'total'))
+        $enfSum.totalDebt = [math]::Round((ConvertTo-NumberOrZero (Get-Prop $enf 'totalDebt')), 2)
+        $enfSum.remainingDebt = [math]::Round((ConvertTo-NumberOrZero (Get-Prop $enf 'remainingDebt')), 2)
+        $enfList = New-Object System.Collections.ArrayList
+        foreach ($it in (Get-PropList $enf 'items')) {
+            if ($null -eq $it) { continue }
+            [void]$enfList.Add(@{
+                number     = [string](Get-Prop $it 'number')
+                date       = [string](Get-Prop $it 'date')
+                department = [string](Get-Prop $it 'department')
+                subject    = [string](Get-Prop $it 'subject')
+                debt       = [math]::Round((ConvertTo-NumberOrZero (Get-Prop $it 'debt')), 2)
+                remaining  = [math]::Round((ConvertTo-NumberOrZero (Get-Prop $it 'remaining')), 2)
+                document   = [string](Get-Prop $it 'document')
+            })
         }
-        $out.enforcementsDebt = ConvertTo-NumberOrZero (Get-Prop $enf 'totalDebt')
+        if ($enfSum.total -le 0 -and $enfList.Count -gt 0) { $enfSum.total = $enfList.Count }
+        $enfSum.items = @($enfList.ToArray())
+        $out.enforcements = $enfSum.total
+        $out.enforcementsDebt = $enfSum.totalDebt
     }
+    $Company['enforcements'] = $enfSum
+    $out.enforcementsData = $enfSum
 
     $out.bankruptcy = [bool]$fed['bankruptcy']
     $out.intent = [bool]$fed['intent']

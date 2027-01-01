@@ -1,7 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 # CSS и общие элементы интерфейса (в стиле «АНТИРИСК ДЛЯ РАБОТЫ»).
 
-$script:AppVersion = '2.3.0'
+$script:AppVersion = '2.4.0'
 $script:UpdateRepo = 'Vladimir-png-creator/ANTIRISK-KOMPLEX'
 $script:UpdateApiUrl = 'https://api.github.com/repos/' + $script:UpdateRepo + '/releases/latest'
 $script:UpdateReleasesUrl = 'https://github.com/' + $script:UpdateRepo + '/releases'
@@ -77,6 +77,11 @@ table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0 14px}
 th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #EEF1F5;vertical-align:top}
 tr th{background:#F2F6FB}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#486076;font-weight:700}
+/* таблица в окошке с прокруткой (арбитраж, ФССП); в печати разворачивается полностью */
+.table-scroll{max-height:340px;overflow-y:auto;border:1px solid #E6EBF1;border-radius:10px;margin:8px 0 14px;background:#fff}
+.table-scroll table{margin:0}
+.table-scroll tr th{position:sticky;top:0;z-index:1}
+@media print{.table-scroll{max-height:none;overflow:visible;border:0}}
 .badge{display:inline-block;padding:4px 12px;border-radius:20px;color:#fff;font-weight:650;font-size:12px;white-space:nowrap}
 .zone-low{background:#1E8E4E}
 .zone-medium{background:#C77700}

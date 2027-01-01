@@ -738,6 +738,23 @@ $calcOk52 = ([double]$cr52.sumIn -eq 20300) -and ([double]$cr52.gross -eq 15000)
 $ok52 = $catOk52 -and $vatOk52 -and $fltOk52 -and $calcOk52
 Assert-Case 'TC-52' 'Очищенная выручка (методика анализатора): категории, НДС, возвраты/бонусы, техоперации' $ok52 ("категории=" + $catOk52 + ", НДС=" + $vatOk52 + ", фильтры=" + $fltOk52 + ", расчёт=" + $calcOk52 + " (gross=" + $cr52.gross + ", vat=" + $cr52.vat + ", ded=" + $cr52.deductionsSum + ", clean=" + $cr52.cleanRevenue + ")" + $(if ($catBad52.Count) { '; ошибки: ' + ($catBad52 -join '; ') } else { '' }))
 
+# ---------------- TC-53: ФССП — исполнительные производства из bank-checkup и прокрутка таблиц ----------------
+$company53 = @{ fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' } }
+$reg53 = @{ enforcements = @{ total = 2; totalDebt = 125000.5; remainingDebt = 95000.25; items = @(
+    @{ number = '416818/26/36060-ИП'; date = '2026-10-19'; department = 'ОСП по ВАШ'; subject = 'Штраф ГИБДД'; debt = 50000.25; remaining = 20000; document = 'Акт по делу об административном правонарушении 18810523260721711425 2026-07-21' },
+    @{ number = '93280/26/36060-ИП'; date = '2026-03-19'; department = 'ОСП по ВАШ'; subject = 'Исполнительский сбор'; debt = 75000.25; remaining = 75000.25; document = 'Постановление судебного пристава-исполнителя' }
+) } }
+$m53 = Merge-BankCheckupRegistry -Company $company53 -Registry $reg53
+$e53 = $company53['enforcements']
+$ok53 = ($m53.enforcements -eq 2) -and ($e53.checked -eq $true) -and ($e53.total -eq 2) -and (@($e53.items).Count -eq 2) -and ($e53.items[0].number -eq '416818/26/36060-ИП') -and ($e53.items[0].department -eq 'ОСП по ВАШ') -and ($e53.items[0].subject -eq 'Штраф ГИБДД') -and ([double]$e53.totalDebt -eq 125000.5) -and ([double]$e53.remainingDebt -eq 95000.25) -and ([string]$e53.items[0].document -match 'Акт по делу')
+$company53b = @{ fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' } }
+$m53b = Merge-BankCheckupRegistry -Company $company53b -Registry @{ fedresurs = @{ items = @() } }
+$ok53b = ($m53b.enforcements -eq 0) -and (-not [bool]$company53b['enforcements'].checked)
+$css53 = ''
+try { . (Join-Path $script:AppRoot 'web/ui.ps1'); $css53 = Get-Css } catch { $css53 = '' }
+$ok53css = ($css53 -match '\.table-scroll\{max-height:340px;overflow-y:auto') -and ($css53 -match '\.table-scroll tr th\{position:sticky;top:0')
+Assert-Case 'TC-53' 'ФССП: исполнительные производства из bank-checkup в subject.enforcements; прокрутка таблиц в CSS' ($ok53 -and $ok53b -and $ok53css) ("производств=" + @($e53.items).Count + ", предмет='" + $e53.items[0].subject + "', долг=" + $e53.totalDebt + ", без данных checked=" + $company53b['enforcements'].checked + ", CSS-прокрутка=" + $ok53css)
+
 # ---------------- итог ----------------
 Write-Host ""
 Write-Host ("  " + ('-' * 70)) -ForegroundColor DarkGray

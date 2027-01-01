@@ -306,6 +306,7 @@ function Invoke-StageLe {
     $linkedOrgsTmp = Get-Prop $company 'linkedOrgs'
     if ($null -eq $linkedOrgsTmp) { $linkedOrgsTmp = @() }
     $arbSubject = Get-Prop $company 'legalCases'
+    $enfSubject = Get-Prop $company 'enforcements'
     $Check.subject = @{
         subjectId = $subjectId
         type      = $Check.subjectType
@@ -329,6 +330,7 @@ function Invoke-StageLe {
         founders = @($company.founders)
         linkedOrgs = @($linkedOrgsTmp)
         arbitration = $arbSubject
+        enforcements = $enfSubject
     }
 
     Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.NAME' -Value $company.name -Source $factSource -Conf 1.0) | Out-Null

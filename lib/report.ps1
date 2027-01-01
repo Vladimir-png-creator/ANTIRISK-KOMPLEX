@@ -62,6 +62,9 @@ function Build-ReportHtml {
   th { background: #1B3A5C; color: #fff; text-align: left; padding: 5px 7px; font-weight: bold; }
   td { border: 1px solid #d6dee6; padding: 5px 7px; vertical-align: top; }
   tr:nth-child(even) td { background: #f3f7fb; }
+  .table-scroll { max-height: 340px; overflow-y: auto; border: 1px solid #d6dee6; margin: 6px 0 10px 0; }
+  .table-scroll table { margin: 0; }
+  @media print { .table-scroll { max-height: none; overflow: visible; border: 0; } }
   .kv td:first-child { width: 32%; color: #52606d; }
   .fired { border-left: 3px solid #B5541F; }
   .clean { border-left: 3px solid #2E7D32; }
@@ -229,10 +232,35 @@ function Build-ReportHtml {
             $arbSummary = 'Всего дел: ' + [int](Get-Prop $arbR 'total') + '; в качестве ответчика: ' + $defCntArb + ' на сумму ' + (Format-Money $defSumArb) + ' (в производстве: ' + $defActArb + '); в качестве истца: ' + $plCntArb + '.'
             [void]$sb.AppendLine('<h3>Судебные споры (арбитраж)</h3>')
             [void]$sb.AppendLine(('<div class="note">{0}</div>' -f (Get-HtmlEncoded $arbSummary)))
-            [void]$sb.AppendLine('<table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>')
+            [void]$sb.AppendLine('<div class="table-scroll"><table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>')
             [void]$sb.AppendLine($arbRowsR)
-            [void]$sb.AppendLine('</table>')
+            [void]$sb.AppendLine('</table></div>')
             [void]$sb.AppendLine('<div class="note">Источник: bank-checkup (картотека арбитражных дел).</div>')
+        }
+    }
+
+    # исполнительные производства (ФССП): данные bank-checkup
+    $enfR = Get-Prop $subject 'enforcements'
+    if ($null -ne $enfR -and [bool](Get-Prop $enfR 'checked')) {
+        $enfRowsR = ''
+        $enfShownR = 0
+        foreach ($e in (ConvertTo-List (Get-Prop $enfR 'items'))) {
+            if ($null -eq $e) { continue }
+            $enfShownR++
+            $enum = [string](Get-Prop $e 'number')
+            $edoc = [string](Get-Prop $e 'document')
+            $numCell = Get-HtmlEncoded $enum
+            if ($edoc -and $enum) { $numCell = '<span title="' + (Get-HtmlEncoded $edoc) + '">' + (Get-HtmlEncoded $enum) + '</span>' }
+            $enfRowsR += ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td></tr>' -f $numCell, (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $e 'date')))), (Get-HtmlEncoded ([string](Get-Prop $e 'department'))), (Get-HtmlEncoded ([string](Get-Prop $e 'subject'))), (Format-Money ([double](Get-Prop $e 'debt'))), (Format-Money ([double](Get-Prop $e 'remaining'))))
+        }
+        if ($enfShownR -gt 0) {
+            $enfSummary = 'Всего производств: ' + [int](Get-Prop $enfR 'total') + '; общая задолженность: ' + (Format-Money ([double](Get-Prop $enfR 'totalDebt'))) + '; остаток задолженности: ' + (Format-Money ([double](Get-Prop $enfR 'remainingDebt'))) + '.'
+            [void]$sb.AppendLine('<h3>Исполнительные производства (ФССП)</h3>')
+            [void]$sb.AppendLine(('<div class="note">{0}</div>' -f (Get-HtmlEncoded $enfSummary)))
+            [void]$sb.AppendLine('<div class="table-scroll"><table><tr><th>Производство</th><th style="width:10%">Дата</th><th style="width:16%">Подразделение</th><th>Предмет исполнения</th><th style="width:12%">Сумма долга</th><th style="width:12%">Остаток</th></tr>')
+            [void]$sb.AppendLine($enfRowsR)
+            [void]$sb.AppendLine('</table></div>')
+            [void]$sb.AppendLine('<div class="note">Источник: bank-checkup (ФССП, исполнительные производства).</div>')
         }
     }
 
