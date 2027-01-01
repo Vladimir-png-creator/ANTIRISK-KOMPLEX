@@ -75,7 +75,7 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.2.0' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.3.0' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
         if ($Body -ne '') {

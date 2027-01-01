@@ -189,72 +189,221 @@ function Get-StatementMetrics {
     }
 }
 
-# Очищенная выручка: кредитовый оборот минус неоперационные поступления.
-# Дополнительно строится помесячная разбивка поступлений (monthly).
+# ---------- Очищенная выручка по методике «Анализ банковской выписки» ----------
+# Правила перенесены из ANTIRISK-BANK (версия 2.3.10, public/js/ba-core.js):
+# categorizeOp/RULES, splitCleanedRevenue, extractVatAmount, isOtherIncome,
+# isBuyerRefund, isBuyerBonus. При изменении правил в анализаторе — обновлять и здесь.
+
+# Сумма из токена «452 640,16» / «452-640,16» → double (parseMoneyToken в ba-core.js).
+function ConvertFrom-MoneyToken {
+    param([string]$Token)
+    $t = ([string]$Token -replace '[\s\u00A0]', '').Replace(',', '.').Replace('-', '.')
+    $parts = $t.Split('.')
+    if ($parts.Count -gt 1) {
+        $t = (($parts[0..($parts.Count - 2)]) -join '') + '.' + $parts[$parts.Count - 1]
+    }
+    $n = 0.0
+    if ([double]::TryParse($t, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { return $n }
+    return 0.0
+}
+
+# НДС, выделенный в назначении платежа («В том числе НДС 22% — 452 640,16»,
+# «В т.ч. НДС (5%) 49 928,91»). Если сумма не указана или «без НДС /
+# НДС не облагается» — 0. (extractVatAmount в ba-core.js)
+function Get-PurposeVatAmount {
+    param([string]$Purpose)
+    $s = [string]$Purpose
+    if ([string]::IsNullOrEmpty($s)) { return 0.0 }
+    $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    $re = New-Object System.Text.RegularExpressions.Regex('НДС', $opt)
+    foreach ($m in $re.Matches($s)) {
+        $tailLen = [Math]::Min(80, $s.Length - $m.Index)
+        $tail = $s.Substring($m.Index, $tailLen)
+        $head = $tail.Substring(0, [Math]::Min(20, $tail.Length))
+        if ([regex]::IsMatch($head, 'не облага|не предусмотр|без налог', $opt)) { continue }
+        $numRe = New-Object System.Text.RegularExpressions.Regex('[0-9][0-9\s\u00A0]*(?:[.,-][0-9]{1,2})?')
+        foreach ($nm in $numRe.Matches($tail)) {
+            $afterIdx = $nm.Index + $nm.Length
+            $after = ''
+            if ($afterIdx -lt $tail.Length) { $after = $tail.Substring($afterIdx).TrimStart() }
+            if ($after.StartsWith('%')) { continue }
+            $n = ConvertFrom-MoneyToken $nm.Value
+            if ($n -gt 0) { return $n }
+        }
+    }
+    return 0.0
+}
+
+# Прочие доходы (не выручка): штрафы, пени, неустойки, проценты, дивиденды,
+# субсидии, возмещение НДС, взносы в УК, продажа ОС/имущества. (isOtherIncome)
+function Test-OtherIncome {
+    param([string]$Purpose)
+    $p = [string]$Purpose
+    $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    if ([regex]::IsMatch($p, 'удерж[а-яё.]*\s*штраф', $opt)) { return $false }
+    return [regex]::IsMatch($p, '(?<![а-яё])штраф|неустойк|(?<![а-яё])пен[яи](?![а-яё])|дивиденд|субсиди|(?<![а-яё])процент|возмещени[ея]\s+(?:ндс|налог)|взнос[а-яё]*\s+(?:в\s+)?уставн|вклад[а-яё]*\s+(?:в\s+)?уставн|(?<!купли-)продаж[а-яё]*\s+(?:основн|имуществ|автомобил|транспорт|оборудован)', $opt)
+}
+
+# Возвраты покупателям: исходящие платежи «возврат …» (кроме займов, долгов,
+# кредитов и ошибочных платежей). (isBuyerRefund)
+function Test-BuyerRefund {
+    param([string]$Purpose)
+    $p = [string]$Purpose
+    $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    if (-not [regex]::IsMatch($p, 'возврат|возмещени[ея]', $opt)) { return $false }
+    if ([regex]::IsMatch($p, 'займ|заём|кредит|долг|ошибочн', $opt)) { return $false }
+    return $true
+}
+
+# Ретро-бонусы, премии и скидки покупателям (исходящие выплаты). (isBuyerBonus)
+function Test-BuyerBonus {
+    param([string]$Purpose)
+    $p = [string]$Purpose
+    $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    if ([regex]::IsMatch($p, 'страхов|заработ|работник|сотрудник|премирован', $opt)) { return $false }
+    return [regex]::IsMatch($p, 'выплат[а-яё]*[^.]{0,25}(?:преми|скидк|бонус)|(?:преми[яи]|скидк|бонус|ретро)[^.]{0,30}(?:покупател|клиент|заказчик|поставк|объ[её]м|товарооборот)|(?:покупател|клиент|заказчик)[^.]{0,20}(?:преми|скидк|бонус)', $opt)
+}
+
+# Категория операции по назначению платежа (categorizeOp + RULES из ba-core.js).
+# Приоритет: эквайринг → налоги → зарплата → наличные → банк → переводы → товары.
+function Get-BankOpCategory {
+    param([string]$Purpose)
+    $p = [string]$Purpose
+    if ([string]::IsNullOrWhiteSpace($p)) { return 'other' }
+    $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    if ([regex]::IsMatch($p, 'эквайринг|мерчант|торговая выручка|зачисление средств по операциям|зачисление средств торгового|зачисление средств.*операциям', $opt)) { return 'ekvairing' }
+    if ([regex]::IsMatch($p, '(?<!без\s)(?<![а-яё])налог|(?<![а-яё])фнс(?![а-яё])|казначейств|(?<![а-яё])уфк(?![а-яё])|(?<![а-яё])офк(?![а-яё])|(?<![а-яё])етс(?![а-яё])|един.?налог|страховые|страхов.*взнос|исполнительн|(?<![а-яё])одк(?![а-яё])|(?<![а-яё])сбор(?:ы|а|у|ом|е|ов)?(?![а-яё])|(?<![а-яё])(?:сфр|пфр|фомс)(?![а-яё])|спец.?счет', $opt)) { return 'taxes' }
+    if ([regex]::IsMatch($p, 'заработн|зарплат|оплат.*труд|заработная плата|отпускн|пособие|по реестру', $opt)) { return 'salary' }
+    if ([regex]::IsMatch($p, 'наличн|снятие|взнос наличн|прием наличн|внесение наличн|снят.*атм|выдача наличн|возврат наличн', $opt)) { return 'cash' }
+    # банк: в JS-шаблоне перед «штраф» стоит lookbehind переменной длины (?<!удерж[а-яё.]*\s),
+    # .NET его не поддерживает — проверяем «штраф» отдельно с той же оговоркой.
+    if ([regex]::IsMatch($p, '^комисси|^п\s?лата за|^вознагражден.*банк|комисси.*банк|банк.*комисси|обслуж.*счет|обслуживани[ея]\s+(?:сч[её]т|расч[её]тн)|расч[её]тно-?кассов|(?<![а-яё])рко(?![а-яё])|(?<![а-яё])дбо(?![а-яё])|за ведение|^консультационн|(?<![а-яё])пен[яию](?![а-яё])', $opt)) { return 'bank' }
+    $fineRe = New-Object System.Text.RegularExpressions.Regex('(?<![а-яё])штраф(?![а-яё])', $opt)
+    foreach ($fm in $fineRe.Matches($p)) {
+        $before = $p.Substring(0, $fm.Index)
+        if (-not [regex]::IsMatch($before, 'удерж[а-яё.]*\s*$', $opt)) { return 'bank' }
+    }
+    if ([regex]::IsMatch($p, 'перевод|перечисл(?!ение\s+(?:денежных\s+средств\s+)?по\s+(?:договору|сч[её]ту))|транзит|возврат займа|предостав.*зай|(?<![а-яё])за[её]м(?![а-яё])|(?<![а-яё])займ|(?<!дебет\s)(?<![а-яё])кредит|собственн.*счет|между сво|погашен.*займ|выдача займа|внутрибанк|межбанк', $opt)) { return 'transfers' }
+    if ([regex]::IsMatch($p, 'оплат|за товар|за цвет|за оказанн|за услуг|по договору|по счету|аванс|поставк|аренд|за интернет|по акту|за работу|за\s+работ|за\s+выполнени|монт[а-яё]?ж|по\s+дс(?![а-яё])|комплекс[а-яё]*\s+работ|снабжен|за продукци|за материал|сч[её]т\s*№', $opt)) { return 'goods' }
+    return 'other'
+}
+
+# Технические операции (свои счета, займы, транзит, агентские, возвраты) — не выручка.
+function Test-CleanedTechOperation {
+    param([string]$Purpose)
+    $p = [string]$Purpose
+    $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    return [regex]::IsMatch($p, 'сво[йя] (?:счет|счета)|между сво|собственн[ыо][йм].*счет|на (?:мой|наш) счет|возврат займа|предостав.*зай|(?<![а-яё])за[её]м(?![а-яё])|(?<![а-яё])займ|погашен.*займ|выдача займа|внутрибанк|межбанк|за третьих лиц|за 3-х лиц|(?<![а-яё])возврат(?![а-яё])(?!\s+покупк)', $opt)
+}
+
+# Очищенная выручка по методике анализатора (splitCleanedRevenue в ba-core.js):
+# выручка = поступления категорий «товары/услуги», «эквайринг», «наличные» минус
+# выделенный в назначении НДС и минус возвраты/бонусы покупателям (исходящие).
+# Возвращает итоги и помесячные разбивки: monthlyIn (без НДС) и monthlyExcluded.
 function Get-CleanRevenue {
     param($Statement, $Metrics)
 
     $ops = @($Statement.operations)
     $sumIn = 0.0
-    $excluded = 0.0
-    $excludedOwn = 0.0
-    $excludedCredit = 0.0
-    $excludedReturn = 0.0
-    $excludedOther = 0.0
-    $monthly = @{}
+    $inOps = New-Object System.Collections.ArrayList
+    $excludedOps = New-Object System.Collections.ArrayList
+    $deductions = New-Object System.Collections.ArrayList
 
     foreach ($o in $ops) {
-        if ($o.direction -ne 'in') { continue }
-        $amt = [double]$o.amount
-        $sumIn += $amt
-        $purpose = [string]$o.purpose
-        $isOwn = $false
-        if ($null -ne (Get-Prop $o 'isOwn')) { $isOwn = [bool]$o.isOwn }
-        $cp = [string]$o.counterparty
-        $isExcluded = $false
+        $purpose = [string](Get-Prop $o 'purpose')
+        $dir = [string](Get-Prop $o 'direction')
+        $amt = [double](Get-Prop $o 'amount')
+        if ($dir -eq 'in') { $sumIn += $amt }
+        $dt = ConvertTo-DateOrNull (Get-Prop $o 'date')
+        $mk = ''
+        if ($null -ne $dt) { $mk = $dt.ToString('yyyy-MM') }
 
-        if ($isOwn -or $cp -match '(?i)собственн|себе|самому себе') { $excludedOwn += $amt; $excluded += $amt; $isExcluded = $true }
-        elseif ($purpose -match '(?i)кредит|заём|заем|овердрафт|транш') { $excludedCredit += $amt; $excluded += $amt; $isExcluded = $true }
-        elseif ($purpose -match '(?i)возврат') { $excludedReturn += $amt; $excluded += $amt; $isExcluded = $true }
-        elseif ($purpose -match '(?i)проценты|дивиденд|штраф|неустойк|возмещение') { $excludedOther += $amt; $excluded += $amt; $isExcluded = $true }
-
-        $dt = ConvertTo-DateOrNull $o.date
-        if ($null -ne $dt) {
-            $mk = $dt.ToString('yyyy-MM')
-            if (-not $monthly.ContainsKey($mk)) { $monthly[$mk] = @{ sumIn = 0.0; excluded = 0.0 } }
-            $monthly[$mk].sumIn += $amt
-            if ($isExcluded) { $monthly[$mk].excluded += $amt }
+        if ($dir -ne 'in') {
+            if ($dir -eq 'out' -and ((Test-BuyerRefund $purpose) -or (Test-BuyerBonus $purpose))) {
+                $reason = 'Бонус/скидка покупателю'
+                if (Test-BuyerRefund $purpose) { $reason = 'Возврат покупателю' }
+                [void]$deductions.Add(@{ amount = $amt; month = $mk; reason = $reason })
+            }
+            continue
         }
+
+        $cat = Get-BankOpCategory $purpose
+        $reason = ''
+        if (Test-CleanedTechOperation $purpose) {
+            $reason = 'Техническая операция (внутри банка / займы / транзит / возвраты)'
+        } elseif (Test-OtherIncome $purpose) {
+            $reason = 'Прочий доход (не выручка: штрафы, пени, проценты, продажа ОС и т. п.)'
+        } elseif ($cat -ne 'goods' -and $cat -ne 'ekvairing' -and $cat -ne 'cash') {
+            $reason = 'Категория не относится к выручке (не товары/услуги, не эквайринг, не наличные)'
+        }
+        if ($reason) {
+            [void]$excludedOps.Add(@{ category = $cat; amount = $amt; month = $mk; reason = $reason })
+            continue
+        }
+        $vat = [Math]::Min((Get-PurposeVatAmount $purpose), $amt)
+        $net = [math]::Round($amt - $vat, 2)
+        [void]$inOps.Add(@{ category = $cat; amount = $amt; vat = $vat; net = $net; month = $mk })
     }
 
-    $monthlyList = @()
-    foreach ($mk in @($monthly.Keys | Sort-Object)) {
-        $m = $monthly[$mk]
-        $monthlyList += @{
-            month        = $mk
-            sumIn        = [math]::Round($m.sumIn, 2)
-            excluded     = [math]::Round($m.excluded, 2)
-            cleanRevenue = [math]::Round($m.sumIn - $m.excluded, 2)
+    $gross = 0.0; $vatTotal = 0.0; $cash = 0.0
+    $mi = @{}
+    foreach ($x in $inOps) {
+        $gross += [double]$x.amount
+        $vatTotal += [double]$x.vat
+        if ($x.category -eq 'cash') { $cash += [double]$x.net }
+        if ($x.month) {
+            if (-not $mi.ContainsKey($x.month)) { $mi[$x.month] = @{ sum = 0.0; ops = 0 } }
+            $mi[$x.month].sum += [double]$x.net
+            $mi[$x.month].ops += 1
         }
     }
+    $me = @{}
+    $excludedTotal = 0.0
+    foreach ($x in $excludedOps) {
+        $excludedTotal += [double]$x.amount
+        if ($x.month) {
+            if (-not $me.ContainsKey($x.month)) { $me[$x.month] = @{ sum = 0.0; ops = 0 } }
+            $me[$x.month].sum += [double]$x.amount
+            $me[$x.month].ops += 1
+        }
+    }
+    $dedSum = 0.0
+    foreach ($d in $deductions) { $dedSum += [double]$d.amount }
 
-    $clean = $sumIn - $excluded
+    $grossR = [math]::Round($gross, 2)
+    $vatR = [math]::Round($vatTotal, 2)
+    $dedR = [math]::Round($dedSum, 2)
+    $clean = [math]::Round($grossR - $vatR - $dedR, 2)
+
+    $monthlyIn = @()
+    foreach ($mk in @($mi.Keys | Sort-Object)) {
+        $monthlyIn += @{ month = $mk; sum = [math]::Round($mi[$mk].sum, 2); ops = [int]$mi[$mk].ops }
+    }
+    $monthlyExcluded = @()
+    foreach ($mk in @($me.Keys | Sort-Object)) {
+        $monthlyExcluded += @{ month = $mk; sum = [math]::Round($me[$mk].sum, 2); ops = [int]$me[$mk].ops }
+    }
+
+    $sumInR = [math]::Round($sumIn, 2)
     $share = 0.0
-    if ($sumIn -gt 0) { $share = $excluded / $sumIn }
+    if ($sumInR -gt 0) { $share = ($sumInR - $clean) / $sumInR }
 
     return @{
-        sumIn            = [math]::Round($sumIn, 2)
-        excluded         = [math]::Round($excluded, 2)
-        excludedOwn      = [math]::Round($excludedOwn, 2)
-        excludedCredit   = [math]::Round($excludedCredit, 2)
-        excludedReturn   = [math]::Round($excludedReturn, 2)
-        excludedOther    = [math]::Round($excludedOther, 2)
-        excludedShare    = [math]::Round($share, 4)
-        cleanRevenue     = [math]::Round($clean, 2)
-        monthly          = $monthlyList
-        declaredRevenue  = 0.0
+        method             = 'analiz-vypiski-2.3.10'
+        sumIn              = $sumInR
+        gross              = $grossR
+        vat                = $vatR
+        deductionsSum      = $dedR
+        cash               = [math]::Round($cash, 2)
+        cleanRevenue       = $clean
+        excluded           = [math]::Round($excludedTotal, 2)
+        excludedShare      = [math]::Round($share, 4)
+        inOpsCount         = $inOps.Count
+        monthlyIn          = $monthlyIn
+        monthlyExcluded    = $monthlyExcluded
+        declaredRevenue    = 0.0
         declaredRevenueRaw = 0.0
-        ratio            = 0.0
+        ratio              = 0.0
     }
 }
 

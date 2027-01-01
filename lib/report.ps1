@@ -309,18 +309,36 @@ function Build-ReportHtml {
     # ---------- 8. Выписка ----------
     if ($null -ne $Verdict.statement -and $Verdict.statement.available) {
         $st = $Verdict.statement
+        $cr = $st.cleanRevenue
+        $hasNewClean = ($null -ne (Get-Prop $cr 'monthlyIn'))
+        $cleanTileLabel = ('Очищенная выручка (исключено {0}% поступлений)' -f [math]::Round($cr.excludedShare*100,1))
+        if ($hasNewClean) { $cleanTileLabel = 'Очищенная выручка (по оплате, без НДС)' }
         [void]$sb.AppendLine('<h2>Анализ банковской выписки</h2>')
         [void]$sb.AppendLine('<div class="grid">')
         [void]$sb.AppendLine(('<div class="card"><div class="n">{0}</div><div class="l">Период: {1} — {2}, операций {3}</div></div>' -f (Format-MoneyShort $st.metrics.sumIn), (Format-DateRu $st.dateFrom), (Format-DateRu $st.dateTo), $st.operations))
-        [void]$sb.AppendLine(('<div class="card"><div class="n">{0}</div><div class="l">Очищенная выручка (исключено {1}% поступлений)</div></div>' -f (Format-MoneyShort $st.cleanRevenue.cleanRevenue), [math]::Round($st.cleanRevenue.excludedShare*100,1)))
+        [void]$sb.AppendLine(('<div class="card"><div class="n">{0}</div><div class="l">{1}</div></div>' -f (Format-MoneyShort $cr.cleanRevenue), (Get-HtmlEncoded $cleanTileLabel)))
         [void]$sb.AppendLine('</div>')
+        if ($hasNewClean) {
+            $bits = 'В выручке (с НДС): ' + (Format-Money $cr.gross)
+            if ([double]$cr.vat -gt 0) { $bits += ' · НДС: −' + (Format-Money $cr.vat) }
+            if ([double]$cr.deductionsSum -gt 0) { $bits += ' · возвраты/бонусы покупателям: −' + (Format-Money $cr.deductionsSum) }
+            $bits += ' · очищенная выручка: ' + (Format-Money $cr.cleanRevenue)
+            [void]$sb.AppendLine(('<div class="note">{0}</div>' -f (Get-HtmlEncoded $bits)))
+        }
         [void]$sb.AppendLine('<table><tr><th>Показатель</th><th style="width:24%">Значение</th></tr>')
         [void]$sb.AppendLine(('<tr><td>Кредитовый оборот</td><td>{0}</td></tr>' -f (Format-Money $st.metrics.sumIn)))
         [void]$sb.AppendLine(('<tr><td>Дебетовый оборот</td><td>{0}</td></tr>' -f (Format-Money $st.metrics.sumOut)))
-        [void]$sb.AppendLine(('<tr><td>Очищенная выручка</td><td><b>{0}</b></td></tr>' -f (Format-Money $st.cleanRevenue.cleanRevenue)))
-        if ($st.cleanRevenue.declaredRevenue -gt 0) {
-            [void]$sb.AppendLine(('<tr><td>Отчётность по ГИР БО</td><td>{0}</td></tr>' -f (Format-Money $st.cleanRevenue.declaredRevenue)))
-            [void]$sb.AppendLine(('<tr><td>Отношение выручки к отчётности</td><td>{0}</td></tr>' -f $st.cleanRevenue.ratio))
+        if ($hasNewClean) {
+            [void]$sb.AppendLine(('<tr><td>В выручке (с НДС)</td><td>{0}</td></tr>' -f (Format-Money $cr.gross)))
+            [void]$sb.AppendLine(('<tr><td>НДС в выручке</td><td>{0}</td></tr>' -f (Format-Money $cr.vat)))
+            [void]$sb.AppendLine(('<tr><td>Возвраты и бонусы покупателям</td><td>{0}</td></tr>' -f (Format-Money $cr.deductionsSum)))
+            [void]$sb.AppendLine(('<tr><td>Очищенная выручка (по оплате, без НДС)</td><td><b>{0}</b></td></tr>' -f (Format-Money $cr.cleanRevenue)))
+        } else {
+            [void]$sb.AppendLine(('<tr><td>Очищенная выручка</td><td><b>{0}</b></td></tr>' -f (Format-Money $cr.cleanRevenue)))
+        }
+        if ($cr.declaredRevenue -gt 0) {
+            [void]$sb.AppendLine(('<tr><td>Отчётность по ГИР БО</td><td>{0}</td></tr>' -f (Format-Money $cr.declaredRevenue)))
+            [void]$sb.AppendLine(('<tr><td>Отношение выручки к отчётности</td><td>{0}</td></tr>' -f $cr.ratio))
         }
         [void]$sb.AppendLine(('<tr><td>Уникальных плательщиков</td><td>{0}</td></tr>' -f $st.metrics.payers))
         [void]$sb.AppendLine(('<tr><td>Доля быстрых списаний (2 дня)</td><td>{0}%</td></tr>' -f [math]::Round($st.metrics.fastShare*100,1)))
@@ -329,15 +347,41 @@ function Build-ReportHtml {
         [void]$sb.AppendLine(('<tr><td>Концентрация на крупнейшем контрагенте</td><td>{0}%</td></tr>' -f [math]::Round($st.metrics.concentration*100,1)))
         [void]$sb.AppendLine('</table>')
 
-        # помесячная очищенная выручка (в старых записях журнала поля нет — блок не выводится)
-        $monthlyList = ConvertTo-List (Get-Prop $st.cleanRevenue 'monthly')
-        if ($monthlyList.Count -gt 0) {
-            [void]$sb.AppendLine('<h3>Очищенная выручка поступлений по месяцам</h3><table><tr><th>Месяц</th><th style="width:22%">Поступления</th><th style="width:18%">Исключено</th><th style="width:22%">Очищенная выручка</th></tr>')
-            foreach ($m in $monthlyList) {
-                if ($null -eq $m) { continue }
-                [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td><b>{3}</b></td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sumIn), (Format-Money $m.excluded), (Format-Money $m.cleanRevenue)))
+        # помесячная выручка: новый формат (методика анализатора) или старый (записи журнала до 2.3.0)
+        if ($hasNewClean) {
+            $inList = ConvertTo-List (Get-Prop $cr 'monthlyIn')
+            if ($inList.Count -gt 0) {
+                [void]$sb.AppendLine('<h3>Очищенная выручка (по оплате, без НДС) по месяцам</h3><table><tr><th>Месяц</th><th style="width:22%">Сумма</th><th style="width:16%">Операций</th></tr>')
+                foreach ($m in $inList) {
+                    if ($null -eq $m) { continue }
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td><b>{1}</b></td><td>{2}</td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sum), ([int]$m.ops)))
+                }
+                $totalNet = [double]$cr.gross - [double]$cr.vat
+                [void]$sb.AppendLine(('<tr><td><b>Всего</b></td><td><b>{0}</b></td><td><b>{1}</b></td></tr>' -f (Format-Money $totalNet), $cr.inOpsCount))
+                [void]$sb.AppendLine('</table>')
             }
-            [void]$sb.AppendLine('</table>')
+            $exList = ConvertTo-List (Get-Prop $cr 'monthlyExcluded')
+            if ($exList.Count -gt 0) {
+                [void]$sb.AppendLine('<h3>Исключено из очищенной выручки</h3><table><tr><th>Месяц</th><th style="width:22%">Сумма</th><th style="width:16%">Операций</th></tr>')
+                $exOpsTotal = 0
+                foreach ($m in $exList) {
+                    if ($null -eq $m) { continue }
+                    $exOpsTotal += [int]$m.ops
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sum), ([int]$m.ops)))
+                }
+                [void]$sb.AppendLine(('<tr><td><b>Всего</b></td><td><b>{0}</b></td><td><b>{1}</b></td></tr>' -f (Format-Money $cr.excluded), $exOpsTotal))
+                [void]$sb.AppendLine('</table>')
+            }
+        } else {
+            $monthlyList = ConvertTo-List (Get-Prop $cr 'monthly')
+            if ($monthlyList.Count -gt 0) {
+                [void]$sb.AppendLine('<h3>Очищенная выручка поступлений по месяцам</h3><table><tr><th>Месяц</th><th style="width:22%">Поступления</th><th style="width:18%">Исключено</th><th style="width:22%">Очищенная выручка</th></tr>')
+                foreach ($m in $monthlyList) {
+                    if ($null -eq $m) { continue }
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td><b>{3}</b></td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sumIn), (Format-Money $m.excluded), (Format-Money $m.cleanRevenue)))
+                }
+                [void]$sb.AppendLine('</table>')
+            }
         }
 
         # кросс-проверка: новый формат @{incoming; outgoing}; старые записи журнала — массив

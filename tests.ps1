@@ -588,9 +588,10 @@ $st46 = @{ dateFrom = '2026-01-01'; dateTo = '2026-02-28'; operations = @(
 ) }
 $m46 = Get-StatementMetrics -Statement $st46
 $cr46 = Get-CleanRevenue -Statement $st46 -Metrics $m46
-$mon46 = @($cr46.monthly)
-$ok46 = ($mon46.Count -eq 2) -and ($mon46[0].month -eq '2026-01') -and ($mon46[1].month -eq '2026-02') -and ([double]$mon46[0].sumIn -eq 6000) -and ([double]$mon46[0].excluded -eq 5000) -and ([double]$mon46[0].cleanRevenue -eq 1000) -and ([double]$mon46[1].sumIn -eq 2300) -and ([double]$mon46[1].excluded -eq 300) -and ([double]$mon46[1].cleanRevenue -eq 2000) -and ([double]$cr46.cleanRevenue -eq 3000)
-Assert-Case 'TC-46' 'Очищенная выручка по месяцам: янв 1000 / фев 2000, итог 3000' $ok46 ("месяцы: " + (($mon46 | ForEach-Object { $_.month + ': поступления=' + $_.sumIn + ', исключено=' + $_.excluded + ', очищено=' + $_.cleanRevenue }) -join ' | '))
+$monIn46 = @($cr46.monthlyIn)
+$monEx46 = @($cr46.monthlyExcluded)
+$ok46 = ($monIn46.Count -eq 2) -and ($monIn46[0].month -eq '2026-01') -and ($monIn46[1].month -eq '2026-02') -and ([double]$monIn46[0].sum -eq 1000) -and ([int]$monIn46[0].ops -eq 1) -and ([double]$monIn46[1].sum -eq 2000) -and ([int]$monIn46[1].ops -eq 1) -and ($monEx46.Count -eq 2) -and ($monEx46[0].month -eq '2026-01') -and ([double]$monEx46[0].sum -eq 5000) -and ([int]$monEx46[0].ops -eq 1) -and ($monEx46[1].month -eq '2026-02') -and ([double]$monEx46[1].sum -eq 300) -and ([int]$monEx46[1].ops -eq 1) -and ([double]$cr46.cleanRevenue -eq 3000) -and ([double]$cr46.gross -eq 3000) -and ([double]$cr46.vat -eq 0) -and ([double]$cr46.deductionsSum -eq 0)
+Assert-Case 'TC-46' 'Очищенная выручка по месяцам (методика анализатора): янв 1000 / фев 2000, итог 3000; исключено янв 5000 / фев 300' $ok46 ("выручка: " + (($monIn46 | ForEach-Object { $_.month + ': ' + $_.sum + ' (' + $_.ops + ')' }) -join ' | ') + "; исключено: " + (($monEx46 | ForEach-Object { $_.month + ': ' + $_.sum + ' (' + $_.ops + ')' }) -join ' | '))
 
 # ---------------- TC-47: быстрые списания на большой выписке — точность и скорость ----------------
 # 1800 поступлений 01.03.2026 и 200 на 01.06.2026 (по 100), 2000 списаний 02.03.2026 (по 100).
@@ -698,6 +699,44 @@ $ip08c = Get-PersonCourtIndicator -DemoPerson @{ courts = @{ count = 0; amount =
 $ip08n = Get-PersonCourtIndicator -DemoPerson $null
 $ok51 = ($ip08f.status -eq 'fired') -and ([string]$ip08f.fact -match 'ответчика: 2') -and ($ip08c.status -eq 'clean') -and ($ip08n.status -eq 'notChecked')
 Assert-Case 'TC-51' 'IP-08 физлица: суды из данных, без данных — «не проверено» (а не «споров не выявлено»)' $ok51 ("с судами=" + $ip08f.status + " (" + [string]$ip08f.fact + ") | без судов=" + $ip08c.status + " | нет данных=" + $ip08n.status)
+
+# ---------------- TC-52: очищенная выручка — эталонные правила анализатора ----------------
+# Перенесённые из ANTIRISK-BANK (ba-core.js, 2.3.10) правила: категории операций,
+# вычет НДС из назначения, возвраты/бонусы покупателям, техоперации и прочие доходы.
+$cat52 = @(
+    @{ p = 'Оплата по договору поставки № 350 за товар'; want = 'goods' },
+    @{ p = 'Зачисление средств по операциям эквайринга'; want = 'ekvairing' },
+    @{ p = 'Внесение наличных денежных средств'; want = 'cash' },
+    @{ p = 'Налог на прибыль'; want = 'taxes' },
+    @{ p = 'Комиссия за обслуживание счёта'; want = 'bank' },
+    @{ p = 'Перевод собственных средств между счетами'; want = 'transfers' },
+    @{ p = 'Заработная плата сотрудникам'; want = 'salary' },
+    @{ p = 'Аренда помещения по договору'; want = 'goods' },
+    @{ p = 'Удержан штраф по договору'; want = 'goods' },
+    @{ p = 'Прочие поступления'; want = 'other' }
+)
+$catOk52 = $true
+$catBad52 = @()
+foreach ($c in $cat52) {
+    $got = Get-BankOpCategory $c.p
+    if ($got -ne $c.want) { $catOk52 = $false; $catBad52 += ($c.p + ': ' + $got + ' (ждали ' + $c.want + ')') }
+}
+$vatOk52 = ([double](Get-PurposeVatAmount 'Оплата по договору за товар, в том числе НДС 20% — 100 000,00') -eq 100000) -and ([double](Get-PurposeVatAmount 'В т.ч. НДС (5%) 49 928,91') -eq 49928.91) -and ([double](Get-PurposeVatAmount 'Оплата по договору без НДС') -eq 0)
+$fltOk52 = (Test-CleanedTechOperation 'Возврат оплаты покупателю') -and (-not (Test-CleanedTechOperation 'Оплата по договору за товар')) -and (Test-OtherIncome 'Штраф за нарушение условий договора') -and (-not (Test-OtherIncome 'Удержан штраф по договору')) -and (Test-BuyerRefund 'Возврат оплаты покупателю') -and (-not (Test-BuyerRefund 'Возврат займа')) -and (Test-BuyerBonus 'Выплата премии покупателю за объём') -and (-not (Test-BuyerBonus 'Заработная плата сотрудникам'))
+
+$st52 = @{ dateFrom = '2026-01-01'; dateTo = '2026-02-28'; operations = @(
+    @{ date = '2026-01-10'; direction = 'in'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 1000; purpose = 'оплата по договору' },
+    @{ date = '2026-01-15'; direction = 'in'; counterparty = 'ПАО "БАНК"'; amount = 5000; purpose = 'кредит по договору' },
+    @{ date = '2026-02-05'; direction = 'in'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 2000; purpose = 'оплата по договору' },
+    @{ date = '2026-02-20'; direction = 'in'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 300; purpose = 'возврат оплаты' },
+    @{ date = '2026-02-10'; direction = 'out'; counterparty = 'ООО "ПОСТАВЩИК"'; amount = 500; purpose = 'оплата по договору' },
+    @{ date = '2026-02-12'; direction = 'in'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 12000; purpose = 'оплата по договору, в том числе НДС 20% — 2 000,00' },
+    @{ date = '2026-02-15'; direction = 'out'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 250; purpose = 'возврат оплаты покупателю' }
+) }
+$cr52 = Get-CleanRevenue -Statement $st52 -Metrics (Get-StatementMetrics -Statement $st52)
+$calcOk52 = ([double]$cr52.sumIn -eq 20300) -and ([double]$cr52.gross -eq 15000) -and ([double]$cr52.vat -eq 2000) -and ([double]$cr52.deductionsSum -eq 250) -and ([double]$cr52.cleanRevenue -eq 12750) -and ([int]$cr52.inOpsCount -eq 3) -and ([double]$cr52.excluded -eq 5300) -and (@($cr52.monthlyIn).Count -eq 2) -and ([double]$cr52.monthlyIn[0].sum -eq 1000) -and ([double]$cr52.monthlyIn[1].sum -eq 12000) -and ([int]$cr52.monthlyIn[1].ops -eq 2)
+$ok52 = $catOk52 -and $vatOk52 -and $fltOk52 -and $calcOk52
+Assert-Case 'TC-52' 'Очищенная выручка (методика анализатора): категории, НДС, возвраты/бонусы, техоперации' $ok52 ("категории=" + $catOk52 + ", НДС=" + $vatOk52 + ", фильтры=" + $fltOk52 + ", расчёт=" + $calcOk52 + " (gross=" + $cr52.gross + ", vat=" + $cr52.vat + ", ded=" + $cr52.deductionsSum + ", clean=" + $cr52.cleanRevenue + ")" + $(if ($catBad52.Count) { '; ошибки: ' + ($catBad52 -join '; ') } else { '' }))
 
 # ---------------- итог ----------------
 Write-Host ""

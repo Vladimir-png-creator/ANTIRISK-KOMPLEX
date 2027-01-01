@@ -467,10 +467,38 @@ function Build-CheckPage {
     $stmtBlock = ''
     if ($null -ne $v.statement -and $v.statement.available) {
         $st = $v.statement
-        # помесячная очищенная выручка (в старых записях журнала поля нет — блок не выводится)
+        # помесячная выручка: новый формат — по методике «Анализ банковской выписки»
+        # (monthlyIn — очищенная выручка по оплате без НДС; monthlyExcluded — исключённые
+        # поступления); старые записи журнала — прежний формат monthly.
         $monthlyBlock = ''
-        $monthlyList = ConvertTo-List (Get-Prop $st.cleanRevenue 'monthly')
-        if ($monthlyList.Count -gt 0) {
+        $cr = $st.cleanRevenue
+        $hasNewClean = ($null -ne (Get-Prop $cr 'monthlyIn'))
+        $monthlyList = ConvertTo-List (Get-Prop $cr 'monthly')
+        if ($hasNewClean) {
+            $inList = ConvertTo-List (Get-Prop $cr 'monthlyIn')
+            if ($inList.Count -gt 0) {
+                $mRows = ''
+                foreach ($m in $inList) {
+                    if ($null -eq $m) { continue }
+                    $mRows += "<tr><td>$(Format-MonthRu ([string]$m.month))</td><td><b>$(Format-Money $m.sum)</b></td><td>$([int]$m.ops)</td></tr>"
+                }
+                $totalNet = [double]$cr.gross - [double]$cr.vat
+                $mRows += "<tr><td><b>Всего</b></td><td><b>$(Format-Money $totalNet)</b></td><td><b>$($cr.inOpsCount)</b></td></tr>"
+                $monthlyBlock += "<h3>Очищенная выручка (по оплате, без НДС) по месяцам</h3>`n  <table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$mRows</table>"
+            }
+            $exList = ConvertTo-List (Get-Prop $cr 'monthlyExcluded')
+            if ($exList.Count -gt 0) {
+                $eRows = ''
+                $exOpsTotal = 0
+                foreach ($m in $exList) {
+                    if ($null -eq $m) { continue }
+                    $exOpsTotal += [int]$m.ops
+                    $eRows += "<tr><td>$(Format-MonthRu ([string]$m.month))</td><td>$(Format-Money $m.sum)</td><td>$([int]$m.ops)</td></tr>"
+                }
+                $eRows += "<tr><td><b>Всего</b></td><td><b>$(Format-Money $cr.excluded)</b></td><td><b>$exOpsTotal</b></td></tr>"
+                $monthlyBlock += "<h3>Исключено из очищенной выручки</h3>`n  <table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$eRows</table>"
+            }
+        } elseif ($monthlyList.Count -gt 0) {
             $mRows = ''
             foreach ($m in $monthlyList) {
                 if ($null -eq $m) { continue }
@@ -513,20 +541,38 @@ function Build-CheckPage {
             }
         }
         $declaredRow = ''
-        if ($st.cleanRevenue.declaredRevenue -gt 0) {
-            $declaredRow = "<tr><td>Отчётность по ГИР БО</td><td>$(Format-Money $st.cleanRevenue.declaredRevenue)</td></tr><tr><td>Отношение выручки к отчётности</td><td><b>$($st.cleanRevenue.ratio)</b></td></tr>"
+        if ($cr.declaredRevenue -gt 0) {
+            $declaredRow = "<tr><td>Отчётность по ГИР БО</td><td>$(Format-Money $cr.declaredRevenue)</td></tr><tr><td>Отношение выручки к отчётности</td><td><b>$($cr.ratio)</b></td></tr>"
+        }
+        # плитка, расшифровка и строки таблицы очищенной выручки:
+        # новый формат (методика анализатора) либо старый (записи журнала до 2.3.0)
+        $cleanTileLabel = 'Очищенная выручка (исключено ' + [math]::Round($cr.excludedShare*100,1) + '% поступлений)'
+        $cleanSummary = ''
+        $cleanRows = "<tr><td>Очищенная выручка</td><td><b>$(Format-Money $cr.cleanRevenue)</b></td></tr>"
+        if ($hasNewClean) {
+            $cleanTileLabel = 'Очищенная выручка (по оплате, без НДС)'
+            $bits = 'В выручке (с НДС): ' + (Format-Money $cr.gross)
+            if ([double]$cr.vat -gt 0) { $bits += ' · НДС: −' + (Format-Money $cr.vat) }
+            if ([double]$cr.deductionsSum -gt 0) { $bits += ' · возвраты/бонусы покупателям: −' + (Format-Money $cr.deductionsSum) }
+            $bits += ' · очищенная выручка: ' + (Format-Money $cr.cleanRevenue)
+            $cleanSummary = "<div class=`"note`">$bits</div>"
+            $cleanRows = "<tr><td>В выручке (с НДС)</td><td>$(Format-Money $cr.gross)</td></tr>" +
+                "<tr><td>НДС в выручке</td><td>$(Format-Money $cr.vat)</td></tr>" +
+                "<tr><td>Возвраты и бонусы покупателям</td><td>$(Format-Money $cr.deductionsSum)</td></tr>" +
+                "<tr><td>Очищенная выручка (по оплате, без НДС)</td><td><b>$(Format-Money $cr.cleanRevenue)</b></td></tr>"
         }
         $stmtBlock = @"
 <div class="card">
   <h3 style="margin-top:0">Анализ банковской выписки</h3>
   <div class="grid2">
     <div class="tile"><div class="n">$(Format-MoneyShort $st.metrics.sumIn)</div><div class="l">Кредитовый оборот · период $(Format-DateRu $st.dateFrom) — $(Format-DateRu $st.dateTo)</div></div>
-    <div class="tile"><div class="n">$(Format-MoneyShort $st.cleanRevenue.cleanRevenue)</div><div class="l">Очищенная выручка (исключено $([math]::Round($st.cleanRevenue.excludedShare*100,1))% поступлений)</div></div>
+    <div class="tile"><div class="n">$(Format-MoneyShort $cr.cleanRevenue)</div><div class="l">$cleanTileLabel</div></div>
   </div>
+  $cleanSummary
   <table>
     <tr><th>Показатель</th><th style="width:28%">Значение</th></tr>
     <tr><td>Дебетовый оборот</td><td>$(Format-Money $st.metrics.sumOut)</td></tr>
-    <tr><td>Очищенная выручка</td><td><b>$(Format-Money $st.cleanRevenue.cleanRevenue)</b></td></tr>
+    $cleanRows
     $declaredRow
     <tr><td>Уникальных плательщиков</td><td>$($st.metrics.payers)</td></tr>
     <tr><td>Доля быстрых списаний (2 дня)</td><td>$([math]::Round($st.metrics.fastShare*100,1))%</td></tr>
