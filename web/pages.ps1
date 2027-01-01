@@ -430,26 +430,41 @@ function Build-CheckPage {
             $defActArb = [int](Get-Prop $arb 'defendantActive')
             $plCntArb = [int](Get-Prop $arb 'plaintiffCount')
             $arbSummary = 'Всего дел: ' + [int](Get-Prop $arb 'total') + '; в качестве ответчика: ' + $defCntArb + ' на сумму ' + (Format-Money $defSumArb) + ' (в производстве: ' + $defActArb + '); в качестве истца: ' + $plCntArb + '.'
-            $arbBlock = '<div class="card"><h3 style="margin-top:0">Судебные споры (арбитраж)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $arbSummary) + '</p><div class="table-scroll"><table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>' + $arbRows + '</table></div><p class="small" style="margin:8px 0 0">Источник: bank-checkup (картотека арбитражных дел).</p></div>'
+            $arbSrc = [string](Get-Prop $arb 'source')
+            if (-not $arbSrc) { $arbSrc = 'bank-checkup' }
+            $arbSrcTxt = $arbSrc
+            if ($arbSrc -eq 'API-ASSIST') { $arbSrcTxt = 'API-ASSIST (агрегатор)' }
+            $arbBlock = '<div class="card"><h3 style="margin-top:0">Судебные споры (арбитраж)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $arbSummary) + '</p><div class="table-scroll"><table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>' + $arbRows + '</table></div><p class="small" style="margin:8px 0 0">Источник: ' + (Get-HtmlEncoded $arbSrcTxt) + '; картотека арбитражных дел.</p></div>'
         }
     }
 
-    # ---------- исполнительные производства (ФССП): данные bank-checkup ----------
+    # ---------- исполнительные производства (ФССП): агрегатор API-ASSIST или bank-checkup ----------
     $fsspBlock = ''
     $enf = Get-Prop $v.subject 'enforcements'
     if ($null -ne $enf -and [bool](Get-Prop $enf 'checked')) {
         $enfRows = ''
+        $enfAct = 0
+        $enfStop = 0
         foreach ($e in (ConvertTo-List (Get-Prop $enf 'items'))) {
             if ($null -eq $e) { continue }
             $enum = [string](Get-Prop $e 'number')
             $edoc = [string](Get-Prop $e 'document')
             $numCell = Get-HtmlEncoded $enum
             if ($edoc -and $enum) { $numCell = '<span title="' + (Get-HtmlEncoded $edoc) + '">' + (Get-HtmlEncoded $enum) + '</span>' }
-            $enfRows += '<tr><td>' + $numCell + '</td><td>' + (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $e 'date')))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $e 'department'))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $e 'subject'))) + '</td><td>' + (Format-Money ([double](Get-Prop $e 'debt'))) + '</td><td>' + (Format-Money ([double](Get-Prop $e 'remaining'))) + '</td></tr>'
+            $eSt = Format-EnforcementStatus $e
+            $eStCode = [string](Get-Prop $e 'status')
+            if ($eStCode -eq 'active') { $enfAct++ } elseif ($eStCode -eq 'stopped') { $enfStop++ }
+            $enfRows += '<tr><td>' + $numCell + '</td><td>' + (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $e 'date')))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $e 'department'))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $e 'subject'))) + '</td><td>' + (Format-Money ([double](Get-Prop $e 'debt'))) + '</td><td>' + (Format-Money ([double](Get-Prop $e 'remaining'))) + '</td><td>' + (Get-HtmlEncoded $eSt) + '</td></tr>'
         }
         if ($enfRows) {
-            $enfSummary = 'Всего производств: ' + [int](Get-Prop $enf 'total') + '; общая задолженность: ' + (Format-Money ([double](Get-Prop $enf 'totalDebt'))) + '; остаток задолженности: ' + (Format-Money ([double](Get-Prop $enf 'remainingDebt'))) + '.'
-            $fsspBlock = '<div class="card"><h3 style="margin-top:0">Исполнительные производства (ФССП)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $enfSummary) + '</p><div class="table-scroll"><table><tr><th>Производство</th><th style="width:10%">Дата</th><th style="width:16%">Подразделение</th><th>Предмет исполнения</th><th style="width:12%">Сумма долга</th><th style="width:12%">Остаток</th></tr>' + $enfRows + '</table></div><p class="small" style="margin:8px 0 0">Источник: bank-checkup (ФССП, исполнительные производства). Наведите на номер производства — документ-основание.</p></div>'
+            $enfSum = ''
+            if (($enfAct + $enfStop) -gt 0) { $enfSum = '; действующих: ' + $enfAct + '; окончено/прекращено: ' + $enfStop }
+            $enfSummary = 'Всего производств: ' + [int](Get-Prop $enf 'total') + $enfSum + '; общая задолженность: ' + (Format-Money ([double](Get-Prop $enf 'totalDebt'))) + '; остаток задолженности: ' + (Format-Money ([double](Get-Prop $enf 'remainingDebt'))) + '.'
+            $enfSrc = [string](Get-Prop $enf 'source')
+            if (-not $enfSrc) { $enfSrc = 'bank-checkup' }
+            $enfSrcTxt = $enfSrc
+            if ($enfSrc -eq 'API-ASSIST') { $enfSrcTxt = 'API-ASSIST (агрегатор)' }
+            $fsspBlock = '<div class="card"><h3 style="margin-top:0">Исполнительные производства (ФССП)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $enfSummary) + '</p><div class="table-scroll fssp"><table><tr><th>Производство</th><th style="width:9%">Дата</th><th style="width:14%">Подразделение</th><th>Предмет исполнения</th><th style="width:10%">Сумма долга</th><th style="width:9%">Остаток</th><th style="width:22%">Дата, причина окончания или прекращения ИП (основание)</th></tr>' + $enfRows + '</table></div><p class="small" style="margin:8px 0 0">Источник: ' + (Get-HtmlEncoded $enfSrcTxt) + '; ФССП, исполнительные производства. Наведите на номер производства — документ-основание.</p></div>'
         }
     }
 
@@ -463,7 +478,7 @@ function Build-CheckPage {
         $firedBlock = @"
 <div class="card">
   <h3 style="margin-top:0">Сработавшие индикаторы <span class="muted" style="font-weight:normal">($($v.fired.Count))</span></h3>
-  <table><tr><th style="width:7%">Код</th><th style="width:26%">Показатель</th><th>Факт</th><th style="width:18%">Порог</th><th style="width:6%">Вес</th></tr>$rows</table>
+  <div class="table-scroll"><table><tr><th style="width:7%">Код</th><th style="width:26%">Показатель</th><th>Факт</th><th style="width:18%">Порог</th><th style="width:6%">Вес</th></tr>$rows</table></div>
   <div class="small">Модель «счёт признаков»: балл = 20 × число значимых сработавших признаков (p ≥ 0,15), максимум 100. Слабые признаки идут в наблюдения и на балл не влияют.</div>
 </div>
 "@
@@ -477,7 +492,7 @@ function Build-CheckPage {
         $cleanBlock = @"
 <div class="card">
   <h3 style="margin-top:0">Проверено, признак не выявлен <span class="muted" style="font-weight:normal">($($v.clean.Count))</span></h3>
-  <table><tr><th style="width:7%">Код</th><th style="width:40%">Проверка</th><th>Факт</th></tr>$rows</table>
+  <div class="table-scroll"><table><tr><th style="width:7%">Код</th><th style="width:40%">Проверка</th><th>Факт</th></tr>$rows</table></div>
 </div>
 "@
     }
@@ -503,7 +518,7 @@ function Build-CheckPage {
                 }
                 $totalNet = [double]$cr.gross - [double]$cr.vat
                 $mRows += "<tr><td><b>Всего</b></td><td><b>$(Format-Money $totalNet)</b></td><td><b>$($cr.inOpsCount)</b></td></tr>"
-                $monthlyBlock += "<h3>Очищенная выручка (по оплате, без НДС) по месяцам</h3>`n  <table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$mRows</table>"
+                $monthlyBlock += "<h3>Очищенная выручка по месяцам</h3>`n  <table><tr><th>Месяц</th><th style=`"width:22%`">Сумма</th><th style=`"width:16%`">Операций</th></tr>$mRows</table>"
             }
             $exList = ConvertTo-List (Get-Prop $cr 'monthlyExcluded')
             if ($exList.Count -gt 0) {
@@ -569,7 +584,7 @@ function Build-CheckPage {
         $cleanSummary = ''
         $cleanRows = "<tr><td>Очищенная выручка</td><td><b>$(Format-Money $cr.cleanRevenue)</b></td></tr>"
         if ($hasNewClean) {
-            $cleanTileLabel = 'Очищенная выручка (по оплате, без НДС)'
+            $cleanTileLabel = 'Очищенная выручка'
             $bits = 'В выручке (с НДС): ' + (Format-Money $cr.gross)
             if ([double]$cr.vat -gt 0) { $bits += ' · НДС: −' + (Format-Money $cr.vat) }
             if ([double]$cr.deductionsSum -gt 0) { $bits += ' · возвраты/бонусы покупателям: −' + (Format-Money $cr.deductionsSum) }
@@ -578,7 +593,7 @@ function Build-CheckPage {
             $cleanRows = "<tr><td>В выручке (с НДС)</td><td>$(Format-Money $cr.gross)</td></tr>" +
                 "<tr><td>НДС в выручке</td><td>$(Format-Money $cr.vat)</td></tr>" +
                 "<tr><td>Возвраты и бонусы покупателям</td><td>$(Format-Money $cr.deductionsSum)</td></tr>" +
-                "<tr><td>Очищенная выручка (по оплате, без НДС)</td><td><b>$(Format-Money $cr.cleanRevenue)</b></td></tr>"
+                "<tr><td>Очищенная выручка</td><td><b>$(Format-Money $cr.cleanRevenue)</b></td></tr>"
         }
         $stmtBlock = @"
 <div class="card">
@@ -607,20 +622,6 @@ function Build-CheckPage {
         $stmtBlock = '<div class="card"><h3 style="margin-top:0">Анализ банковской выписки</h3><div class="note">Выписка не предоставлена либо не найдена. Транзитный профиль не оценивался.</div></div>'
     }
 
-    # ---------- полнота данных ----------
-    $coverageBlock = @"
-<div class="card">
-  <h3 style="margin-top:0">Полнота данных</h3>
-  <div>Покрытие источников: <b>$([math]::Round($v.coverage*100,1))%</b></div>
-"@
-    if ($v.notChecked.Count -gt 0) {
-        $coverageBlock += '<div class="note"><b>Не проверено:</b> ' + (Get-HtmlEncoded (($v.notChecked | ForEach-Object { $_.code + ' (' + $_.title + ')' }) -join '; ')) + '</div>'
-    }
-    if ($v.notApplicable.Count -gt 0) {
-        $coverageBlock += '<div class="small" style="margin-top:8px">Неприменимо: ' + (Get-HtmlEncoded (($v.notApplicable | ForEach-Object { $_.code }) -join ', ')) + '</div>'
-    }
-    $coverageBlock += '</div>'
-
     # ---------- рекомендации ----------
     $adviceBlock = ''
     if ($v.advice.Count -gt 0) {
@@ -642,7 +643,7 @@ function Build-CheckPage {
 
     # WEB-отчёт: шапка организации + вердикт + связанные лица + индикаторы и т.д.
     # Верхние плашки (навигация и шаги 1–4) на странице отчёта не показываем.
-    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $coverageBlock + $adviceBlock + $buttons
+    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $adviceBlock + $buttons
     return (Get-PageShell -Title 'Результат проверки' -Content $content -HideNav $true)
 }
 

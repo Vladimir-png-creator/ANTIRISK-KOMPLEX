@@ -75,7 +75,7 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.5.0' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.5.2' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
         if ($Body -ne '') {
@@ -659,6 +659,10 @@ function Merge-BankCheckupRegistry {
                 debt       = [math]::Round((ConvertTo-NumberOrZero (Get-Prop $it 'debt')), 2)
                 remaining  = [math]::Round((ConvertTo-NumberOrZero (Get-Prop $it 'remaining')), 2)
                 document   = [string](Get-Prop $it 'document')
+                # статус окончания/прекращения ИП bank-checkup не отдаёт — «нет данных»
+                stopDate   = ''
+                stopReason = ''
+                status     = ''
             })
         }
         if ($enfSum.total -le 0 -and $enfList.Count -gt 0) { $enfSum.total = $enfList.Count }
@@ -919,6 +923,14 @@ function Get-ApiAssistEnforcements {
             $doc = ($dtype + ' № ' + $dnum).Trim()
         }
         $totalDebt += $debt
+        # статус производства (документация API-ASSIST): stop_date / stop_reason
+        # заполнены, если производство окончено или прекращено (причина с основанием);
+        # у действующего производства этих полей нет.
+        $stopDate = ([string](Get-Prop $it 'stop_date')).Trim()
+        if ($stopDate -eq '0000-00-00') { $stopDate = '' }
+        $stopReason = ([string](Get-Prop $it 'stop_reason')).Trim()
+        $enfStatus = 'active'
+        if ($stopDate -or $stopReason) { $enfStatus = 'stopped' }
         [void]$items.Add(@{
             number     = [string](Get-Prop $it 'process_title')
             date       = [string](Get-Prop $it 'process_date')
@@ -927,6 +939,9 @@ function Get-ApiAssistEnforcements {
             debt       = [math]::Round($debt, 2)
             remaining  = 0.0
             document   = $doc
+            stopDate   = $stopDate
+            stopReason = $stopReason
+            status     = $enfStatus
         })
     }
     $itemsArr = @($items.ToArray() | Sort-Object { $_.date } -Descending)

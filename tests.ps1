@@ -171,7 +171,7 @@ $ok = ($found.Count -eq 0)
 Assert-Case 'TC-14' 'Отчёт без оценочных формулировок' $ok ("найдено запрещённых: " + $found.Count)
 
 # ---------------- TC-15: дисклеймер и обязательные блоки ----------------
-$needBlocks = @('Отчёт о проверке контрагента', 'Кто проверялся', 'Сработавшие индикаторы', 'Полнота данных', 'Методика', 'Дисклеймер')
+$needBlocks = @('Отчёт о проверке контрагента', 'Кто проверялся', 'Сработавшие индикаторы', 'Методика', 'Дисклеймер')
 $missing = @()
 foreach ($b in $needBlocks) { if ($html -notmatch [regex]::Escape($b)) { $missing += $b } }
 $ok = ($missing.Count -eq 0)
@@ -746,13 +746,13 @@ $reg53 = @{ enforcements = @{ total = 2; totalDebt = 125000.5; remainingDebt = 9
 ) } }
 $m53 = Merge-BankCheckupRegistry -Company $company53 -Registry $reg53
 $e53 = $company53['enforcements']
-$ok53 = ($m53.enforcements -eq 2) -and ($e53.checked -eq $true) -and ($e53.total -eq 2) -and (@($e53.items).Count -eq 2) -and ($e53.items[0].number -eq '416818/26/36060-ИП') -and ($e53.items[0].department -eq 'ОСП по ВАШ') -and ($e53.items[0].subject -eq 'Штраф ГИБДД') -and ([double]$e53.totalDebt -eq 125000.5) -and ([double]$e53.remainingDebt -eq 95000.25) -and ([string]$e53.items[0].document -match 'Акт по делу')
+$ok53 = ($m53.enforcements -eq 2) -and ($e53.checked -eq $true) -and ($e53.total -eq 2) -and (@($e53.items).Count -eq 2) -and ($e53.items[0].number -eq '416818/26/36060-ИП') -and ($e53.items[0].department -eq 'ОСП по ВАШ') -and ($e53.items[0].subject -eq 'Штраф ГИБДД') -and ([double]$e53.totalDebt -eq 125000.5) -and ([double]$e53.remainingDebt -eq 95000.25) -and ([string]$e53.items[0].document -match 'Акт по делу') -and ([string]$e53.items[0].status -eq '') -and ([string]$e53.items[0].stopDate -eq '')
 $company53b = @{ fedresurs = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' } }
 $m53b = Merge-BankCheckupRegistry -Company $company53b -Registry @{ fedresurs = @{ items = @() } }
 $ok53b = ($m53b.enforcements -eq 0) -and (-not [bool]$company53b['enforcements'].checked)
 $css53 = ''
 try { . (Join-Path $script:AppRoot 'web/ui.ps1'); $css53 = Get-Css } catch { $css53 = '' }
-$ok53css = ($css53 -match '\.table-scroll\{max-height:340px;overflow-y:auto') -and ($css53 -match '\.table-scroll tr th\{position:sticky;top:0')
+$ok53css = ($css53 -match '\.table-scroll\{max-height:340px;overflow-y:auto') -and ($css53 -match '\.table-scroll tr th\{position:sticky;top:0') -and ($css53 -match '\.table-scroll\.fssp\{max-height:220px\}')
 Assert-Case 'TC-53' 'ФССП: исполнительные производства из bank-checkup в subject.enforcements; прокрутка таблиц в CSS' ($ok53 -and $ok53b -and $ok53css) ("производств=" + @($e53.items).Count + ", предмет='" + $e53.items[0].subject + "', долг=" + $e53.totalDebt + ", без данных checked=" + $company53b['enforcements'].checked + ", CSS-прокрутка=" + $ok53css)
 
 # ---------------- TC-54: агрегатор API-ASSIST — разбор арбитража, ФССП, ЕФРСБ (mock) ----------------
@@ -781,7 +781,8 @@ function Invoke-ApiAssistGet {
     }
     if ($Path -eq '/parser/fssp_api/search_ur_by_inn') {
         return @{ done = 1; total_rows_count = 2; total_pages_count = 1; loaded_pages_count = 1; result = @(
-            @{ process_title = '93280/26/36060-ИП'; process_date = '2026-03-19'; department_title = 'ОСП по ВАШ'; document_title = 'Постановление № 36060/26/3666025'; subjects = @(@{ title = 'Исполнительский сбор' }) },
+            @{ process_title = '93280/26/36060-ИП'; process_date = '2026-03-19'; department_title = 'ОСП по ВАШ'; document_title = 'Постановление № 36060/26/3666025'; subjects = @(@{ title = 'Исполнительский сбор' });
+               stop_date = '2026-04-15'; stop_reason = 'Окончание исполнительного производства в связи с фактическим исполнением требований, содержащихся в исполнительном документе (п. 1 ч. 1 ст. 47)' },
             @{ process_title = '416818/26/36060-ИП'; process_date = '2026-10-19'; department_title = 'ОСП по ВАШ'; document_title = 'Акт по делу'; subjects = @(@{ title = 'Штраф ГИБДД' }) }
         ) }
     }
@@ -796,7 +797,7 @@ try {
     Set-Item -Path Function:Invoke-ApiAssistGet -Value $script:OrigApiAssistGet
 }
 $ok54arb = ($arb54.source -eq 'API-ASSIST') -and ($arb54.checked -eq $true) -and ($arb54.total -eq 2) -and ([int]$arb54.defendantCount -eq 1) -and ([double]$arb54.defendantSum -eq 1548600) -and ([int]$arb54.defendantActive -eq 1) -and ([int]$arb54.plaintiffCount -eq 1) -and ([double]$arb54.plaintiffSum -eq 10215) -and ($arb54.items[0].number -eq 'А14-8835/2026') -and ($arb54.items[0].url -eq 'https://kad.arbitr.ru/Card/id-1') -and ($arb54.items[0].outcome -eq 'Рассматривается в первой инстанции') -and ($arb54.items[0].active -eq $true) -and ($arb54.items[1].outcome -eq 'Рассмотрение дела завершено') -and ($arb54.items[1].active -eq $false)
-$ok54enf = ($enf54.source -eq 'API-ASSIST') -and ($enf54.checked -eq $true) -and ($enf54.total -eq 2) -and (@($enf54.items).Count -eq 2) -and ($enf54.items[0].number -eq '416818/26/36060-ИП') -and ($enf54.items[0].subject -eq 'Штраф ГИБДД') -and ($enf54.items[0].department -eq 'ОСП по ВАШ') -and ($enf54.items[1].subject -eq 'Исполнительский сбор')
+$ok54enf = ($enf54.source -eq 'API-ASSIST') -and ($enf54.checked -eq $true) -and ($enf54.total -eq 2) -and (@($enf54.items).Count -eq 2) -and ($enf54.items[0].number -eq '416818/26/36060-ИП') -and ($enf54.items[0].subject -eq 'Штраф ГИБДД') -and ($enf54.items[0].department -eq 'ОСП по ВАШ') -and ($enf54.items[1].subject -eq 'Исполнительский сбор') -and ($enf54.items[0].status -eq 'active') -and ([string]$enf54.items[0].stopDate -eq '') -and ($enf54.items[1].status -eq 'stopped') -and ($enf54.items[1].stopDate -eq '2026-04-15') -and ([string]$enf54.items[1].stopReason -match 'фактическим исполнением')
 $ok54fed = ($fed54.checked -eq $true) -and ($fed54.bankruptcy -eq $false) -and ($fed54.source -eq 'API-ASSIST')
 Assert-Case 'TC-54' 'Агрегатор API-ASSIST (mock): арбитраж (роли, сумма первого иска, состояние), ФССП, ЕФРСБ' ($ok54arb -and $ok54enf -and $ok54fed) ("арбитраж=" + $ok54arb + " (ответчик=" + $arb54.defendantCount + " на " + $arb54.defendantSum + ", истец=" + $arb54.plaintiffCount + "); ФССП=" + $ok54enf + " (дел=" + @($enf54.items).Count + "); ЕФРСБ=" + $ok54fed)
 
@@ -837,6 +838,36 @@ $ok55 = ($bc55.ok -eq $true) -and ($enr55.intent -eq $true) -and ($enr55.bankrup
         ($ib20_55.Count -eq 1) -and ($ib20_55[0].status -eq 'fired') -and
         ($enr55b.intent -eq $false) -and ($enr55b.outcomeFilled -eq 0)
 Assert-Case 'TC-55' 'Гибрид: агрегатор основной, bank-checkup добирает намерение (IB-20) и исход арбитража' $ok55 ("intent=" + $enr55.intent + ", исходов=" + $enr55.outcomeFilled + ", источник=" + $comp55['legalCases'].source + ", сумма ответчика=" + $comp55['legalCases'].defendantSum + ", IB-20=" + $ib20_55[0].status + ", повтор=" + $enr55b.outcomeFilled)
+
+# ---------------- TC-56: ФССП — статус производства (действующее / окончено или прекращено с основанием) и столбец в таблицах ----------------
+$st56a = Format-EnforcementStatus @{ status = 'active'; stopDate = ''; stopReason = '' }
+$st56b = Format-EnforcementStatus @{ status = 'stopped'; stopDate = '2026-04-15'; stopReason = 'Окончание исполнительного производства в связи с фактическим исполнением (п. 1 ч. 1 ст. 47)' }
+$st56c = Format-EnforcementStatus @{ status = 'stopped'; stopDate = '2026-04-15'; stopReason = '' }
+$st56d = Format-EnforcementStatus @{ status = 'stopped'; stopDate = ''; stopReason = 'Прекращение исполнительного производства (п. 4 ч. 1 ст. 46)' }
+$st56e = Format-EnforcementStatus @{ status = ''; stopDate = ''; stopReason = '' }
+$st56f = Format-EnforcementStatus @{ status = 'stopped'; stopDate = ''; stopReason = '' }
+$ok56 = ($st56a -eq 'действующее') -and ($st56b -eq '15.04.2026 — Окончание исполнительного производства в связи с фактическим исполнением (п. 1 ч. 1 ст. 47)') -and ($st56c -eq '15.04.2026') -and ($st56d -eq 'Прекращение исполнительного производства (п. 4 ч. 1 ст. 46)') -and ($st56e -eq 'нет данных') -and ($st56f -eq 'прекращено')
+$tmpl56 = ''
+try {
+    $tmpl56 = [System.IO.File]::ReadAllText((Join-Path $script:AppRoot 'web\pages.ps1'), [System.Text.Encoding]::UTF8) + [System.IO.File]::ReadAllText((Join-Path $script:AppRoot 'lib\report.ps1'), [System.Text.Encoding]::UTF8)
+} catch { $tmpl56 = '' }
+$ok56mark = ($tmpl56 -match 'Дата, причина окончания или прекращения ИП') -and ($tmpl56 -match 'table-scroll fssp') -and ($tmpl56 -match 'Format-EnforcementStatus')
+Assert-Case 'TC-56' 'ФССП: статус производства (действующее / прекращено с основанием), столбец «Дата, причина окончания или прекращения ИП» и окошко с прокруткой' ($ok56 -and $ok56mark) ("действующее='" + $st56a + "', окончено='" + $st56b + "', без данных='" + $st56e + "', разметка=" + $ok56mark)
+
+# ---------------- TC-57: вёрстка страницы и отчёта — прокрутка блоков, без «Полноты данных», логотип в отчёте ----------------
+$page57 = ''
+try {
+    . (Join-Path $script:AppRoot 'web/ui.ps1')
+    . (Join-Path $script:AppRoot 'web/pages.ps1')
+    $page57 = [string](Build-CheckPage -Check $rHigh.check)
+} catch { $page57 = '' }
+$rep57 = [string]$html
+$ok57page = ($page57.Length -gt 0) -and
+    ($page57 -match 'table-scroll"><table><tr><th style="width:7%">Код</th><th style="width:26%">Показатель</th>') -and
+    ($page57 -match 'table-scroll"><table><tr><th style="width:7%">Код</th><th style="width:40%">Проверка</th>') -and
+    ($page57 -notmatch 'Полнота данных') -and ($page57 -notmatch 'по оплате, без НДС')
+$ok57rep = ($rep57 -match 'class="rlogo"') -and ($rep57 -notmatch 'Полнота данных') -and ($rep57 -notmatch 'Граф связей') -and ($rep57 -notmatch 'по оплате, без НДС')
+Assert-Case 'TC-57' 'Страница: прокрутка «Сработавшие индикаторы» и «Проверено, признак не выявлен», без «Полноты данных»; отчёт: логотип, без «Графа связей» и «Полноты данных»' ($ok57page -and $ok57rep) ("страница=" + $ok57page + ", отчёт=" + $ok57rep)
 
 # ---------------- итог ----------------
 Write-Host ""

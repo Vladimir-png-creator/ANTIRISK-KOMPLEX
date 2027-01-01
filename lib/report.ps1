@@ -22,6 +22,26 @@ function Format-MoneyShort {
     return ($v.ToString('N0', [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' ₽')
 }
 
+# Столбец ФССП «Дата, причина окончания или прекращения ИП (основание)»:
+#  - status = 'active'  → «действующее»;
+#  - status = 'stopped' → дата и причина из API-ASSIST (stop_date / stop_reason,
+#    причина с основанием: статья, часть, пункт);
+#  - статус не передан (bank-checkup, старые записи) → «нет данных».
+function Format-EnforcementStatus {
+    param($Item)
+    $st = [string](Get-Prop $Item 'status')
+    if ($st -eq 'active') { return 'действующее' }
+    if ($st -ne 'stopped') { return 'нет данных' }
+    $sd = ([string](Get-Prop $Item 'stopDate')).Trim()
+    $reason = ([string](Get-Prop $Item 'stopReason')).Trim()
+    $d = ''
+    if ($sd) { $d = Format-DateRu $sd }
+    if ($d -and $reason) { return ($d + ' — ' + $reason) }
+    if ($reason) { return $reason }
+    if ($d) { return $d }
+    return 'прекращено'
+}
+
 function Build-ReportHtml {
     param($Verdict, $Check = $null)
 
@@ -50,6 +70,10 @@ function Build-ReportHtml {
   @page { size: A4; margin: 14mm 12mm; }
   body { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; color: #1f2933; line-height: 1.45; margin: 0; }
   h1 { font-size: 20pt; color: #1B3A5C; margin: 0 0 4px 0; }
+  .rhead { display: flex; align-items: center; gap: 12px; margin: 0; }
+  .rhead .rlogo { width: 42px; height: 48px; flex: none; display: block; }
+  .rhead-text { min-width: 0; }
+  .rhead h1 { margin: 0; }
   h2 { font-size: 13pt; color: #1B3A5C; margin: 22px 0 8px 0; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
   h3 { font-size: 11pt; color: #1B3A5C; margin: 14px 0 6px 0; }
   .brand { color: #3a8dde; font-size: 10pt; font-weight: bold; letter-spacing: 1px; }
@@ -63,8 +87,9 @@ function Build-ReportHtml {
   td { border: 1px solid #d6dee6; padding: 5px 7px; vertical-align: top; }
   tr:nth-child(even) td { background: #f3f7fb; }
   .table-scroll { max-height: 340px; overflow-y: auto; border: 1px solid #d6dee6; margin: 6px 0 10px 0; }
+  .table-scroll.fssp { max-height: 220px; }
   .table-scroll table { margin: 0; }
-  @media print { .table-scroll { max-height: none; overflow: visible; border: 0; } }
+  @media print { .table-scroll, .table-scroll.fssp { max-height: none; overflow: visible; border: 0; } }
   .kv td:first-child { width: 32%; color: #52606d; }
   .fired { border-left: 3px solid #B5541F; }
   .clean { border-left: 3px solid #2E7D32; }
@@ -88,8 +113,8 @@ function Build-ReportHtml {
 
     # ---------- 1. Шапка ----------
     [void]$sb.AppendLine('<div class="topbar no-print"><a class="newcheck" href="/">&larr; Новая проверка</a></div>')
-    [void]$sb.AppendLine('<div class="brand">АНТИРИСК</div>')
-    [void]$sb.AppendLine('<h1>Отчёт о проверке контрагента</h1>')
+    $logoSvg = '<svg class="rlogo" viewBox="0 0 72 82" width="42" height="48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="sg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2E5C8A"/><stop offset="100%" stop-color="#1B3A5C"/></linearGradient></defs><path d="M36 2 L68 12 L68 42 C68 60 54 72 36 80 C18 72 4 60 4 42 L4 12 Z" fill="url(#sg)" stroke="#16304A" stroke-width="2"/><path d="M36 8 L62 16 L62 42 C62 56 51 66 36 73 C21 66 10 56 10 42 L10 16 Z" fill="none" stroke="#7FA8CC" stroke-width="1.5" opacity="0.6"/><path d="M22 40 L32 50 L50 30" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    [void]$sb.AppendLine('<div class="rhead">' + $logoSvg + '<div class="rhead-text"><div class="brand">АНТИРИСК</div><h1>Отчёт о проверке контрагента</h1></div></div>')
     [void]$sb.AppendLine('<div class="head">')
     [void]$sb.AppendLine('<div class="kv" style="font-size:10pt">')
     [void]$sb.AppendLine(('<b>Отчёт №</b> {0} &nbsp;·&nbsp; <b>Дата проверки:</b> {1} &nbsp;·&nbsp; <b>Версия методики:</b> {2}' -f (Get-HtmlEncoded $Verdict.verdictId), (Format-DateRu $Verdict.checkedAt), (Get-HtmlEncoded $Verdict.methodVersion)))
@@ -235,15 +260,21 @@ function Build-ReportHtml {
             [void]$sb.AppendLine('<div class="table-scroll"><table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>')
             [void]$sb.AppendLine($arbRowsR)
             [void]$sb.AppendLine('</table></div>')
-            [void]$sb.AppendLine('<div class="note">Источник: bank-checkup (картотека арбитражных дел).</div>')
+            $arbSrcR = [string](Get-Prop $arbR 'source')
+            if (-not $arbSrcR) { $arbSrcR = 'bank-checkup' }
+            $arbSrcTxtR = $arbSrcR
+            if ($arbSrcR -eq 'API-ASSIST') { $arbSrcTxtR = 'API-ASSIST (агрегатор)' }
+            [void]$sb.AppendLine(('<div class="note">Источник: {0}; картотека арбитражных дел.</div>' -f (Get-HtmlEncoded $arbSrcTxtR)))
         }
     }
 
-    # исполнительные производства (ФССП): данные bank-checkup
+    # исполнительные производства (ФССП): агрегатор API-ASSIST или bank-checkup
     $enfR = Get-Prop $subject 'enforcements'
     if ($null -ne $enfR -and [bool](Get-Prop $enfR 'checked')) {
         $enfRowsR = ''
         $enfShownR = 0
+        $enfActR = 0
+        $enfStopR = 0
         foreach ($e in (ConvertTo-List (Get-Prop $enfR 'items'))) {
             if ($null -eq $e) { continue }
             $enfShownR++
@@ -251,16 +282,25 @@ function Build-ReportHtml {
             $edoc = [string](Get-Prop $e 'document')
             $numCell = Get-HtmlEncoded $enum
             if ($edoc -and $enum) { $numCell = '<span title="' + (Get-HtmlEncoded $edoc) + '">' + (Get-HtmlEncoded $enum) + '</span>' }
-            $enfRowsR += ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td></tr>' -f $numCell, (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $e 'date')))), (Get-HtmlEncoded ([string](Get-Prop $e 'department'))), (Get-HtmlEncoded ([string](Get-Prop $e 'subject'))), (Format-Money ([double](Get-Prop $e 'debt'))), (Format-Money ([double](Get-Prop $e 'remaining'))))
+            $eStR = Format-EnforcementStatus $e
+            $eStCodeR = [string](Get-Prop $e 'status')
+            if ($eStCodeR -eq 'active') { $enfActR++ } elseif ($eStCodeR -eq 'stopped') { $enfStopR++ }
+            $enfRowsR += ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td><td>{6}</td></tr>' -f $numCell, (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $e 'date')))), (Get-HtmlEncoded ([string](Get-Prop $e 'department'))), (Get-HtmlEncoded ([string](Get-Prop $e 'subject'))), (Format-Money ([double](Get-Prop $e 'debt'))), (Format-Money ([double](Get-Prop $e 'remaining'))), (Get-HtmlEncoded $eStR))
         }
         if ($enfShownR -gt 0) {
-            $enfSummary = 'Всего производств: ' + [int](Get-Prop $enfR 'total') + '; общая задолженность: ' + (Format-Money ([double](Get-Prop $enfR 'totalDebt'))) + '; остаток задолженности: ' + (Format-Money ([double](Get-Prop $enfR 'remainingDebt'))) + '.'
+            $enfSumR = ''
+            if (($enfActR + $enfStopR) -gt 0) { $enfSumR = '; действующих: ' + $enfActR + '; окончено/прекращено: ' + $enfStopR }
+            $enfSummary = 'Всего производств: ' + [int](Get-Prop $enfR 'total') + $enfSumR + '; общая задолженность: ' + (Format-Money ([double](Get-Prop $enfR 'totalDebt'))) + '; остаток задолженности: ' + (Format-Money ([double](Get-Prop $enfR 'remainingDebt'))) + '.'
+            $enfSrcR = [string](Get-Prop $enfR 'source')
+            if (-not $enfSrcR) { $enfSrcR = 'bank-checkup' }
+            $enfSrcTxtR = $enfSrcR
+            if ($enfSrcR -eq 'API-ASSIST') { $enfSrcTxtR = 'API-ASSIST (агрегатор)' }
             [void]$sb.AppendLine('<h3>Исполнительные производства (ФССП)</h3>')
             [void]$sb.AppendLine(('<div class="note">{0}</div>' -f (Get-HtmlEncoded $enfSummary)))
-            [void]$sb.AppendLine('<div class="table-scroll"><table><tr><th>Производство</th><th style="width:10%">Дата</th><th style="width:16%">Подразделение</th><th>Предмет исполнения</th><th style="width:12%">Сумма долга</th><th style="width:12%">Остаток</th></tr>')
+            [void]$sb.AppendLine('<div class="table-scroll fssp"><table><tr><th>Производство</th><th style="width:9%">Дата</th><th style="width:14%">Подразделение</th><th>Предмет исполнения</th><th style="width:10%">Сумма долга</th><th style="width:9%">Остаток</th><th style="width:22%">Дата, причина окончания или прекращения ИП (основание)</th></tr>')
             [void]$sb.AppendLine($enfRowsR)
             [void]$sb.AppendLine('</table></div>')
-            [void]$sb.AppendLine('<div class="note">Источник: bank-checkup (ФССП, исполнительные производства).</div>')
+            [void]$sb.AppendLine(('<div class="note">Источник: {0}; ФССП, исполнительные производства.</div>' -f (Get-HtmlEncoded $enfSrcTxtR)))
         }
     }
 
@@ -322,25 +362,13 @@ function Build-ReportHtml {
         [void]$sb.AppendLine('</table>')
     }
 
-    # ---------- 7. Связи ----------
-    if ($null -ne $Check -and $Check.links.Count -gt 0) {
-        [void]$sb.AppendLine('<h2>Граф связей</h2><table><tr><th style="width:20%">Тип</th><th>От</th><th>К</th><th style="width:16%">Роль</th></tr>')
-        $typeNames = @{ 'management'='руководство'; 'share'='участие'; 'payment'='платёж'; 'address'='адрес'; 'phone'='телефон'; 'account'='счёт' }
-        foreach ($l in $Check.links) {
-            $tn = $l.type
-            if ($typeNames.ContainsKey($l.type)) { $tn = $typeNames[$l.type] }
-            [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f (Get-HtmlEncoded $tn), (Get-HtmlEncoded $l.fromId), (Get-HtmlEncoded $l.toId), (Get-HtmlEncoded $l.role)))
-        }
-        [void]$sb.AppendLine('</table>')
-    }
-
     # ---------- 8. Выписка ----------
     if ($null -ne $Verdict.statement -and $Verdict.statement.available) {
         $st = $Verdict.statement
         $cr = $st.cleanRevenue
         $hasNewClean = ($null -ne (Get-Prop $cr 'monthlyIn'))
         $cleanTileLabel = ('Очищенная выручка (исключено {0}% поступлений)' -f [math]::Round($cr.excludedShare*100,1))
-        if ($hasNewClean) { $cleanTileLabel = 'Очищенная выручка (по оплате, без НДС)' }
+        if ($hasNewClean) { $cleanTileLabel = 'Очищенная выручка' }
         [void]$sb.AppendLine('<h2>Анализ банковской выписки</h2>')
         [void]$sb.AppendLine('<div class="grid">')
         [void]$sb.AppendLine(('<div class="card"><div class="n">{0}</div><div class="l">Период: {1} — {2}, операций {3}</div></div>' -f (Format-MoneyShort $st.metrics.sumIn), (Format-DateRu $st.dateFrom), (Format-DateRu $st.dateTo), $st.operations))
@@ -360,7 +388,7 @@ function Build-ReportHtml {
             [void]$sb.AppendLine(('<tr><td>В выручке (с НДС)</td><td>{0}</td></tr>' -f (Format-Money $cr.gross)))
             [void]$sb.AppendLine(('<tr><td>НДС в выручке</td><td>{0}</td></tr>' -f (Format-Money $cr.vat)))
             [void]$sb.AppendLine(('<tr><td>Возвраты и бонусы покупателям</td><td>{0}</td></tr>' -f (Format-Money $cr.deductionsSum)))
-            [void]$sb.AppendLine(('<tr><td>Очищенная выручка (по оплате, без НДС)</td><td><b>{0}</b></td></tr>' -f (Format-Money $cr.cleanRevenue)))
+            [void]$sb.AppendLine(('<tr><td>Очищенная выручка</td><td><b>{0}</b></td></tr>' -f (Format-Money $cr.cleanRevenue)))
         } else {
             [void]$sb.AppendLine(('<tr><td>Очищенная выручка</td><td><b>{0}</b></td></tr>' -f (Format-Money $cr.cleanRevenue)))
         }
@@ -379,7 +407,7 @@ function Build-ReportHtml {
         if ($hasNewClean) {
             $inList = ConvertTo-List (Get-Prop $cr 'monthlyIn')
             if ($inList.Count -gt 0) {
-                [void]$sb.AppendLine('<h3>Очищенная выручка (по оплате, без НДС) по месяцам</h3><table><tr><th>Месяц</th><th style="width:22%">Сумма</th><th style="width:16%">Операций</th></tr>')
+                [void]$sb.AppendLine('<h3>Очищенная выручка по месяцам</h3><table><tr><th>Месяц</th><th style="width:22%">Сумма</th><th style="width:16%">Операций</th></tr>')
                 foreach ($m in $inList) {
                     if ($null -eq $m) { continue }
                     [void]$sb.AppendLine(('<tr><td>{0}</td><td><b>{1}</b></td><td>{2}</td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sum), ([int]$m.ops)))
@@ -447,20 +475,6 @@ function Build-ReportHtml {
     } elseif ($null -ne $Verdict.statement -and -not $Verdict.statement.available) {
         [void]$sb.AppendLine('<h2>Анализ банковской выписки</h2>')
         [void]$sb.AppendLine('<div class="note">Выписка не предоставлена либо не найдена. Транзитный профиль не оценивался.</div>')
-    }
-
-    # ---------- 9. Полнота данных ----------
-    [void]$sb.AppendLine('<h2>Полнота данных</h2>')
-    [void]$sb.AppendLine(('<div class="kv">Покрытие источников: <b>{0}%</b>' -f [math]::Round($Verdict.coverage*100,1)))
-    if ($Verdict.coverageApplied) {
-        [void]$sb.AppendLine(' <span class="muted">— применена поправка на полноту: балл поднят до нижней границы средней зоны</span>')
-    }
-    [void]$sb.AppendLine('</div>')
-    if ($Verdict.notChecked.Count -gt 0) {
-        [void]$sb.AppendLine('<div class="note"><b>Не проверено:</b> ' + (Get-HtmlEncoded (($Verdict.notChecked | ForEach-Object { $_.code + ' (' + $_.title + ')' }) -join '; ')) + '</div>')
-    }
-    if ($Verdict.notApplicable.Count -gt 0) {
-        [void]$sb.AppendLine('<div class="small">Неприменимо: ' + (Get-HtmlEncoded (($Verdict.notApplicable | ForEach-Object { $_.code }) -join ', ')) + '</div>')
     }
 
     # ---------- 10. Рекомендации ----------
