@@ -1,5 +1,10 @@
 ﻿# -*- coding: utf-8 -*-
 # Этап 2: проверка физических лиц — ЕИО и учредители.
+# В демо-режиме используются демо-данные (для тестов и демонстрации).
+# В live-режиме (Options.liveCrossCheck = $true) — реальные источники:
+# Росфинмониторинг, иноагенты Минюста, РДЛ/РОМ ФНС, API-ASSIST (ФССП, ЕФРСБ,
+# арбитраж), резерв ЧЕКО. Ручные блоки (суды общей юрисдикции, ЦБ РФ, розыск
+# ФССП) не используются.
 
 function Get-PersonId {
     param([string]$Inn, [string]$Fio)
@@ -7,10 +12,9 @@ function Get-PersonId {
     return ("P:" + (Get-Sha256 $Fio).Substring(0, 12))
 }
 
-# IP-08: участие в судебных спорах как ответчик.
+# IP-08: участие в судебных спорах как ответчик (демо-источник для тестов).
 # Данные о судах физлица есть только в демо-наборе (courts: count, amount);
-# bank-checkup по физлицу (subjectKind=person) арбитраж не возвращает,
-# поэтому без данных статус — «не проверено», а не «споров не выявлено».
+# в live-режиме IP-08 считается по арбитражу API-ASSIST (см. Invoke-PersonLiveCheck).
 function Get-PersonCourtIndicator {
     param($DemoPerson)
 
@@ -39,6 +43,253 @@ function Get-PersonCourtIndicator {
             -Status 'notChecked' -Note 'Нет данных об арбитраже по физлицу: источник не возвращает сведения')
 }
 
+# Признак live-режима проверки физлиц.
+function Test-PersonLiveOptions {
+    param([hashtable]$Options)
+    if ($null -eq $Options) { return $false }
+    if ($Options.ContainsKey('liveCrossCheck') -and [bool]$Options['liveCrossCheck']) { return $true }
+    if ($Options.ContainsKey('live') -and [bool]$Options['live']) { return $true }
+    return $false
+}
+
+# Live-проверка одного лица по реальным источникам.
+function Invoke-PersonLiveCheck {
+    param(
+        $Check,
+        [hashtable]$PersonInput,
+        [hashtable]$Options,
+        $Person,
+        [string]$Fio,
+        [string]$Inn,
+        [string]$BirthDate,
+        [bool]$BirthKnown
+    )
+
+    $sources = New-Object System.Collections.ArrayList
+    $stops = @()
+    $indicators = @()
+    $digits12 = ''
+    $tmpDigits = ([string]$Inn -replace '[^\d]', '')
+    if ($tmpDigits.Length -eq 12) { $digits12 = $tmpDigits }
+
+    # ---------- стоп-контур: открытые реестры ----------
+
+    # IP-01 — перечень 115-ФЗ (Росфинмониторинг)
+    $ros = Test-PersonRosfin -Fio $Fio
+    [void]$sources.Add($ros)
+    if ($ros.status -eq 'found') {
+        $Person.amlChecked = $true
+        $Person.amlStatus = 'match'
+        $stops += @{ code = 'IP-01'; title = 'Совпадение по перечню лиц, причастных к терроризму и экстремизму'
+                     fact = $ros.detail; source = 'Перечни 115-ФЗ' }
+    } elseif ($ros.status -eq 'not_found') {
+        $Person.amlChecked = $true
+        $Person.amlStatus = 'clear'
+    } else {
+        $Person.amlChecked = $false
+        $Person.amlStatus = 'notChecked'
+    }
+
+    # IP-13 — реестр иностранных агентов (Минюст)
+    $fa = Test-PersonForeignAgent -Fio $Fio
+    [void]$sources.Add($fa)
+    if ($fa.status -eq 'found') {
+        $stops += @{ code = 'IP-13'; title = 'Включение в реестр иностранных агентов'
+                     fact = $fa.detail; source = 'Реестр иноагентов Минюста' }
+    }
+
+    # IP-03 — реестр дисквалифицированных лиц (ФНС), резерв ЧЕКО
+    $rdl = Test-PersonRdl -Fio $Fio
+    [void]$sources.Add($rdl)
+    $rdlActive = $false
+    if ($rdl.status -eq 'found' -and $rdl.extra.ContainsKey('active')) {
+        $rdlActive = [bool]$rdl.extra['active']
+    }
+    if ($rdlActive) {
+        $rdlFact = 'Дисквалификация: ' + $Fio
+        if ($rdl.extra.ContainsKey('dateEnd') -and $rdl.extra['dateEnd']) {
+            $rdlFact += ', действует до ' + [string]$rdl.extra['dateEnd']
+        }
+        $stops += @{ code = 'IP-03'; title = 'Действующая дисквалификация'
+                     fact = $rdlFact; source = 'РДЛ ФНС' }
+    } elseif (($rdl.status -eq 'error' -or $rdl.status -eq 'skipped') -and $digits12) {
+        $chDisq = Get-PersonChekoRegistries -Inn $digits12
+        if ($chDisq.ContainsKey('disqualified')) {
+            $isDisq = [bool]$chDisq['disqualified']
+            $stText = 'not_found'
+            $stDetail = 'Не входит в реестр дисквалифицированных лиц (ЧЕКО)'
+            if ($isDisq) {
+                $stText = 'found'
+                $stDetail = 'Входит в реестр дисквалифицированных лиц (ЧЕКО)'
+            }
+            [void]$sources.Add((New-PersonSourceOutcome -Key 'cheko_disqualified' -Title 'РДЛ ФНС (резерв ЧЕКО)' `
+                -Status $stText -Detail $stDetail -Link ('https://checko.ru/person/' + $digits12) -Query $digits12))
+            if ($isDisq) {
+                $rdlActive = $true
+                $stops += @{ code = 'IP-03'; title = 'Действующая дисквалификация'
+                             fact = 'Входит в реестр дисквалифицированных лиц (по данным ЧЕКО)'
+                             source = 'ЧЕКО (резерв)' }
+            }
+        }
+    }
+
+    # IP-02 — банкротство: ЕФРСБ (API-ASSIST), резерв ЧЕКО
+    $bkr = Get-PersonFedresursApi -Inn $Inn -Fio $Fio
+    [void]$sources.Add($bkr)
+    $bkrFound = ($bkr.status -eq 'found')
+    $bkrSource = 'ЕФРСБ'
+    $bkrFact = ''
+    if ($bkrFound) { $bkrFact = $bkr.detail }
+    if (-not $bkrFound -and ($bkr.status -eq 'error' -or $bkr.status -eq 'skipped') -and $digits12) {
+        $chBkr = Get-PersonChekoRegistries -Inn $digits12
+        if ($chBkr.ContainsKey('bankruptcy')) {
+            $isBkr = [bool]$chBkr['bankruptcy']
+            $stText = 'not_found'
+            $stDetail = 'В реестре банкротств записей не найдено (ЧЕКО)'
+            if ($isBkr) {
+                $stText = 'found'
+                $stDetail = 'Сведения о банкротстве найдены (ЧЕКО)'
+            }
+            [void]$sources.Add((New-PersonSourceOutcome -Key 'cheko_bankruptcy' -Title 'ЕФРСБ (резерв ЧЕКО)' `
+                -Status $stText -Detail $stDetail -Link ('https://checko.ru/person/' + $digits12) -Query $digits12))
+            if ($isBkr) {
+                $bkrFound = $true
+                $bkrSource = 'ЧЕКО (резерв)'
+                $bkrFact = $stDetail
+            }
+        }
+    }
+    if ($bkrFound) {
+        $stops += @{ code = 'IP-02'; title = 'Банкротство физического лица'; fact = $bkrFact; source = $bkrSource }
+    }
+
+    # IP-14 — обеспечительные меры (РОМ ФНС)
+    $rom = Test-PersonRom -Inn $Inn
+    [void]$sources.Add($rom)
+    if ($rom.status -eq 'found') {
+        $stops += @{ code = 'IP-14'; title = 'Обеспечительные меры налогового органа'
+                     fact = $rom.detail; source = 'РОМ ФНС' }
+    }
+
+    if ($stops.Count -gt 0) {
+        $Person.stopFactors = $stops
+        $Person.sources = @($sources.ToArray())
+        Add-Log $Check 'person.stop' ($Fio + ': ' + (($stops | ForEach-Object { $_.code }) -join ',')) | Out-Null
+        return $Person
+    }
+
+    # ---------- API-ASSIST: ФССП и арбитраж ----------
+    $fssp = Get-PersonFsspApi -Fio $Fio -BirthDate $BirthDate
+    [void]$sources.Add($fssp)
+    $arb = Get-PersonArbitrationApi -Inn $Inn -Fio $Fio
+    [void]$sources.Add($arb)
+
+    # Признак банкротства по ст. 47 ФЗ-229 в производствах ФССП
+    if ($fssp.status -eq 'found' -and $fssp.extra.ContainsKey('items')) {
+        $has47 = $false
+        foreach ($it in @($fssp.extra['items'])) {
+            if ($null -eq $it) { continue }
+            if ([string]$it.ending -match 'ст\.?\s*47') { $has47 = $true; break }
+        }
+        if ($has47) {
+            $Person.stopFactors = @(@{ code = 'IP-02'; title = 'Банкротство физического лица'
+                fact = 'По данным ФССП имеются исполнительные производства, оконченные по ст. 47 ФЗ-229 (признак банкротства)'
+                source = 'ФССП' })
+            $Person.sources = @($sources.ToArray())
+            Add-Log $Check 'person.stop' ($Fio + ': IP-02 (ФССП, ст. 47)') | Out-Null
+            return $Person
+        }
+    }
+
+    # ---------- индикаторы ----------
+
+    # IP-04 массовый руководитель/учредитель — нет автоматического источника
+    $indicators += New-IndicatorResult -Code 'IP-04' -Title 'Массовый руководитель или учредитель' -P 0.20 -Conf 0.4 `
+        -Threshold 'более 3 организаций' -Source 'ЕГРЮЛ, граф' `
+        -Status 'notChecked' -Note 'Нет автоматического источника в контуре физлица'
+
+    # IP-06 исполнительные производства (ФССП, API-ASSIST)
+    if ($fssp.status -eq 'found') {
+        $fCount = 0; $fSum = 0.0
+        if ($fssp.extra.ContainsKey('count')) { $fCount = [int]$fssp.extra['count'] }
+        if ($fssp.extra.ContainsKey('sum')) { $fSum = [double]$fssp.extra['sum'] }
+        $firedFssp = ($fCount -gt 0 -and $fSum -gt 1000000)
+        $fFact = 'производств ' + $fCount + ' на сумму ' + (Format-Num $fSum 0) + ' ₽'
+        $fNote = ''
+        if ($fCount -gt 0 -and -not $firedFssp) { $fNote = 'порог по сумме не превышен' }
+        $indicators += New-IndicatorResult -Code 'IP-06' -Title 'Исполнительные производства' -P 0.20 -Conf 0.4 `
+            -Threshold 'сумма свыше 1 млн ₽ либо свыше 50% годового дохода' -Source 'ФССП' `
+            -FactText $fFact -Status (Get-FireStatus $firedFssp) -Note $fNote
+    } elseif ($fssp.status -eq 'not_found') {
+        $indicators += New-IndicatorResult -Code 'IP-06' -Title 'Исполнительные производства' -P 0.20 -Conf 0.4 `
+            -Threshold 'сумма свыше 1 млн ₽ либо свыше 50% годового дохода' -Source 'ФССП' `
+            -FactText 'исполнительных производств не найдено' -Status 'clean'
+    } else {
+        $indicators += New-IndicatorResult -Code 'IP-06' -Title 'Исполнительные производства' -P 0.20 -Conf 0.4 `
+            -Threshold 'сумма свыше 1 млн ₽ либо свыше 50% годового дохода' -Source 'ФССП' `
+            -Status 'notChecked' -Note $fssp.detail
+    }
+
+    # IP-05 массовый адрес регистрации физлица — нет автоматического источника
+    $indicators += New-IndicatorResult -Code 'IP-05' -Title 'Массовый адрес регистрации физлица' -P 0.10 -Conf 0.4 `
+        -Threshold 'более 5 лиц по адресу' -Source 'Открытые данные' `
+        -Status 'notChecked' -Note 'Нет автоматического источника в контуре физлица'
+
+    # IP-07 недействительный паспорт — нет автоматического источника
+    $indicators += New-IndicatorResult -Code 'IP-07' -Title 'Недействительный паспорт' -P 0.20 -Conf 0.4 `
+        -Threshold 'признак недействительности документа' -Source 'Открытые сервисы' `
+        -Status 'notChecked' -Note 'Нет автоматического источника в контуре физлица'
+
+    # IP-08 участие в судебных спорах как ответчик (арбитраж, API-ASSIST)
+    if ($arb.status -eq 'found') {
+        $aResp = 0; $aSum = 0.0; $aAct = 0; $aPl = 0; $aOther = 0
+        if ($arb.extra.ContainsKey('respondentCount')) { $aResp = [int]$arb.extra['respondentCount'] }
+        if ($arb.extra.ContainsKey('respondentSum')) { $aSum = [double]$arb.extra['respondentSum'] }
+        if ($arb.extra.ContainsKey('respondentActive')) { $aAct = [int]$arb.extra['respondentActive'] }
+        if ($arb.extra.ContainsKey('plaintiffCount')) { $aPl = [int]$arb.extra['plaintiffCount'] }
+        if ($arb.extra.ContainsKey('otherCount')) { $aOther = [int]$arb.extra['otherCount'] }
+        $firedArb = ($aResp -gt 0)
+        $aFact = 'споров не выявлено'
+        if ($firedArb) {
+            $aFact = 'в качестве ответчика: ' + $aResp + ' дел на сумму ' + (Format-Num $aSum 0) + ' ₽ (в производстве: ' + $aAct + ')'
+        } elseif ($aPl -gt 0 -or $aOther -gt 0) {
+            $aFact = 'в качестве ответчика дел не выявлено (истец: ' + $aPl + ', прочие: ' + $aOther + ')'
+        }
+        $indicators += New-IndicatorResult -Code 'IP-08' -Title 'Участие в судебных спорах как ответчик' -P 0.15 -Conf 0.4 `
+            -Threshold 'сумма требований свыше 10% дохода' -Source 'Арбитраж / суды' `
+            -FactText $aFact -Status (Get-FireStatus $firedArb)
+    } elseif ($arb.status -eq 'not_found') {
+        $indicators += New-IndicatorResult -Code 'IP-08' -Title 'Участие в судебных спорах как ответчик' -P 0.15 -Conf 0.4 `
+            -Threshold 'сумма требований свыше 10% дохода' -Source 'Арбитраж / суды' `
+            -FactText 'споров не выявлено' -Status 'clean'
+    } else {
+        $indicators += New-IndicatorResult -Code 'IP-08' -Title 'Участие в судебных спорах как ответчик' -P 0.15 -Conf 0.4 `
+            -Threshold 'сумма требований свыше 10% дохода' -Source 'Арбитраж / суды' `
+            -Status 'notChecked' -Note $arb.detail
+    }
+
+    # IP-09 аффилированность, IP-10 родственные связи, IP-11 ранее исключённая компания
+    $indicators += New-IndicatorResult -Code 'IP-09' -Title 'Аффилированность с проблемными компаниями' -P 0.25 -Conf 0.4 `
+        -Threshold 'участие или руководство в компании с красной зоной или банкротстве' -Source 'Граф связей' `
+        -Status 'notChecked' -Note 'Нет автоматического источника в контуре физлица'
+    $indicators += New-IndicatorResult -Code 'IP-10' -Title 'Родственные связи с руководителями группы' -P 0.10 -Conf 0.4 `
+        -Threshold 'брак, родители, дети, братья, сёстры' -Source 'Граф связей' `
+        -Status 'notChecked' -Note 'Нет автоматического источника в контуре физлица'
+    $indicators += New-IndicatorResult -Code 'IP-11' -Title 'Ранее исключена компания под управлением' -P 0.15 -Conf 0.4 `
+        -Threshold 'ликвидация или исключение из ЕГРЮЛ по причине недостоверности' -Source 'ЕГРЮЛ' `
+        -Status 'notChecked' -Note 'Нет автоматического источника в контуре физлица'
+
+    # IP-12 отсутствие подтверждённого дохода — не оценивается
+    $indicators += New-IndicatorResult -Code 'IP-12' -Title 'Отсутствие подтверждённого дохода' -P 0.10 -Conf 0.15 `
+        -Threshold 'нет данных о доходах или занятости' -Source 'Открытые источники' `
+        -FactText 'данные не оценивались' -Status 'notApplicable'
+
+    $Person.indicators = $indicators
+    $Person.sources = @($sources.ToArray())
+    Add-Log $Check 'person.done' ($Fio + ': индикаторов ' + $indicators.Count + ', источников ' + $sources.Count) | Out-Null
+    return $Person
+}
+
 # Проверка одного лица. $PersonInput: @{ fio; inn; birthDate; role; share; personId }
 function Invoke-PersonCheck {
     param(
@@ -53,6 +304,8 @@ function Invoke-PersonCheck {
     $personId = Get-PersonId -Inn $inn -Fio $fio
     if (-not $personId) { $personId = $PersonInput.personId }
 
+    $isLive = Test-PersonLiveOptions -Options $Options
+
     $avail = Get-SourceAvailability
     if ($Options.ContainsKey('unavailableSources')) {
         foreach ($u in @($Options['unavailableSources'])) { $avail[$u] = 'unavailable' }
@@ -66,8 +319,8 @@ function Invoke-PersonCheck {
     }
     $birthKnown = -not [string]::IsNullOrWhiteSpace($birthDate)
 
-    # ---------- дата рождения: если нет — пробуем найти ----------
-    if (-not $birthKnown) {
+    # ---------- дата рождения: если нет — пробуем найти (демо-режим) ----------
+    if (-not $birthKnown -and -not $isLive) {
         $found = Find-BirthDateByFio $fio
         if ($found) {
             $birthDate = $found
@@ -94,11 +347,17 @@ function Invoke-PersonCheck {
         share        = $PersonInput.share
         stopFactors  = @()
         indicators   = @()
+        sources      = @()
         amlChecked   = $false
         amlStatus    = 'notChecked'
     }
 
-    # ---------- стоп-контур ----------
+    if ($isLive) {
+        return (Invoke-PersonLiveCheck -Check $Check -PersonInput $PersonInput -Options $Options -Person $person `
+                -Fio $fio -Inn $inn -BirthDate $birthDate -BirthKnown $birthKnown)
+    }
+
+    # ---------- стоп-контур (демо-режим) ----------
     # IP-01 перечень 115-ФЗ — только при известной дате рождения
     if ($birthKnown) {
         $aml = Find-AmlMatch -Fio $fio -BirthDate $birthDate
@@ -137,7 +396,7 @@ function Invoke-PersonCheck {
         return $person
     }
 
-    # ---------- индикаторы ----------
+    # ---------- индикаторы (демо-режим) ----------
     # IP-04 массовый руководитель/учредитель
     $orgs = 1; $asFounder = 1
     if ($null -ne $demoPerson) {

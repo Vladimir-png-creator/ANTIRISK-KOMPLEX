@@ -325,6 +325,30 @@ function Build-ReportHtml {
         [void]$sb.AppendLine('</table>')
     }
 
+    # проверка физических лиц по источникам (live)
+    $psRowsR = ''
+    foreach ($p in $Verdict.persons) {
+        $psrcList = @()
+        if ($null -ne $p.sources) { $psrcList = @($p.sources) }
+        foreach ($s in $psrcList) {
+            if ($null -eq $s) { continue }
+            $stCode = [string]$s.status
+            $stTxt = 'не проверялось'
+            if ($stCode -eq 'found') { $stTxt = 'выявлено' }
+            elseif ($stCode -eq 'not_found') { $stTxt = 'не выявлено' }
+            elseif ($stCode -eq 'error') { $stTxt = 'ошибка источника' }
+            $det = [string]$s.detail
+            if ([string]$s.link) { $det += ' — ' + [string]$s.link }
+            $psRowsR += ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f (Get-HtmlEncoded ([string]$p.fio)), (Get-HtmlEncoded ([string]$s.title)), (Get-HtmlEncoded $stTxt), (Get-HtmlEncoded $det))
+        }
+    }
+    if ($psRowsR) {
+        [void]$sb.AppendLine('<h3>Проверка физических лиц по источникам</h3>')
+        [void]$sb.AppendLine('<table><tr><th style="width:20%">ФИО</th><th style="width:22%">Источник</th><th style="width:14%">Результат</th><th>Подробности</th></tr>')
+        [void]$sb.AppendLine($psRowsR)
+        [void]$sb.AppendLine('</table>')
+    }
+
     # ---------- 4. Сработавшие индикаторы ----------
     if ($Verdict.fired.Count -gt 0) {
         [void]$sb.AppendLine('<h2>Сработавшие индикаторы</h2>')

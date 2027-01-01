@@ -64,6 +64,7 @@ function Invoke-ExternalHttp {
         [string]$Body = '',
         [string]$ContentType = '',
         [System.Net.CookieContainer]$Cookies = $null,
+        [hashtable]$Headers = $null,
         [int]$TimeoutSec = 30
     )
     $res = @{ ok = $false; status = 0; text = ''; error = '' }
@@ -75,9 +76,21 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.5.2' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.6.0' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
+        if ($null -ne $Headers) {
+            foreach ($hk in @($Headers.Keys)) {
+                try {
+                    $hname = [string]$hk
+                    $hval = [string]$Headers[$hk]
+                    if ($hname -ieq 'Referer') { $req.Referer = $hval }
+                    elseif ($hname -ieq 'Accept') { $req.Accept = $hval }
+                    elseif ($hname -ieq 'User-Agent') { $req.UserAgent = $hval }
+                    else { $req.Headers.Add($hname, $hval) }
+                } catch { }
+            }
+        }
         if ($Body -ne '') {
             $ct = $ContentType
             if (-not $ct) { $ct = 'application/x-www-form-urlencoded' }

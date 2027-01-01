@@ -20,6 +20,7 @@ Set-Location $script:AppRoot
 . (Join-Path $script:AppRoot 'lib/sources.ps1')
 . (Join-Path $script:AppRoot 'lib/fallback_sources.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_le.ps1')
+. (Join-Path $script:AppRoot 'lib/person_sources.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_person.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_statement.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_statement_indicators.ps1')

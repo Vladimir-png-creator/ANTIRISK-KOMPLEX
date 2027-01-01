@@ -1,7 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 # CSS и общие элементы интерфейса (в стиле «АНТИРИСК ДЛЯ РАБОТЫ»).
 
-$script:AppVersion = '2.5.2'
+$script:AppVersion = '2.6.0'
 $script:UpdateRepo = 'Vladimir-png-creator/ANTIRISK-KOMPLEX'
 $script:UpdateApiUrl = 'https://api.github.com/repos/' + $script:UpdateRepo + '/releases/latest'
 $script:UpdateReleasesUrl = 'https://github.com/' + $script:UpdateRepo + '/releases'

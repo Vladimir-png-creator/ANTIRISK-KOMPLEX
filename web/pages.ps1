@@ -337,6 +337,36 @@ function Build-CheckPage {
         $personsBlock = "<div class=`"card`"><h3 style=`"margin-top:0`">Связанные физические лица</h3><table><tr><th>ФИО</th><th style=`"width:16%`">Роль</th><th style=`"width:16%`">Дата рождения</th><th style=`"width:10%`">Балл</th><th style=`"width:18%`">Зона</th></tr>$rows</table></div>"
     }
 
+    # ---------- проверка физических лиц по источникам (live) ----------
+    $personSourcesBlock = ''
+    $psRows = ''
+    foreach ($p in @($v.persons)) {
+        $psrcList = @()
+        if ($null -ne $p.sources) { $psrcList = @($p.sources) }
+        foreach ($s in $psrcList) {
+            if ($null -eq $s) { continue }
+            $stCode = [string]$s.status
+            $stTxt = 'не проверялось'
+            $stCls = ''
+            if ($stCode -eq 'found') { $stTxt = 'выявлено'; $stCls = ' style="color:#8E1F1F;font-weight:600"' }
+            elseif ($stCode -eq 'not_found') { $stTxt = 'не выявлено' }
+            elseif ($stCode -eq 'error') { $stTxt = 'ошибка источника'; $stCls = ' style="color:#C77700"' }
+            $detailHtml = [System.Net.WebUtility]::HtmlEncode([string]$s.detail)
+            if ([string]$s.link) {
+                $lk = [System.Net.WebUtility]::HtmlEncode([string]$s.link)
+                $detailHtml += '<div class="small"><a href="' + $lk + '" target="_blank" rel="noopener">' + $lk + '</a></div>'
+            }
+            $psRows += '<tr><td>' + [System.Net.WebUtility]::HtmlEncode([string]$p.fio) + '</td><td>' +
+                [System.Net.WebUtility]::HtmlEncode([string]$s.title) + '</td><td' + $stCls + '>' + $stTxt +
+                '</td><td>' + $detailHtml + '</td></tr>'
+        }
+    }
+    if ($psRows) {
+        $personSourcesBlock = '<div class="card"><h3 style="margin-top:0">Проверка физических лиц по источникам</h3>' +
+            '<div class="table-scroll"><table><tr><th style="width:20%">ФИО</th><th style="width:22%">Источник</th><th style="width:14%">Результат</th><th>Подробности</th></tr>' +
+            $psRows + '</table></div></div>'
+    }
+
     # ---------- учредители (из карточки организации: ЕГРЮЛ / ЧЕККО) ----------
     $foundersBlock = ''
     $foundersList = @()
@@ -643,7 +673,7 @@ function Build-CheckPage {
 
     # WEB-отчёт: шапка организации + вердикт + связанные лица + индикаторы и т.д.
     # Верхние плашки (навигация и шаги 1–4) на странице отчёта не показываем.
-    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $adviceBlock + $buttons
+    $content = $head + $stopsBlock + $personsBlock + $personSourcesBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $adviceBlock + $buttons
     return (Get-PageShell -Title 'Результат проверки' -Content $content -HideNav $true)
 }
 

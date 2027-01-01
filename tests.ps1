@@ -12,6 +12,7 @@ Set-Location $script:AppRoot
 . (Join-Path $script:AppRoot 'lib/sources.ps1')
 . (Join-Path $script:AppRoot 'lib/fallback_sources.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_le.ps1')
+. (Join-Path $script:AppRoot 'lib/person_sources.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_person.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_statement.ps1')
 . (Join-Path $script:AppRoot 'lib/stage_statement_indicators.ps1')
@@ -868,6 +869,160 @@ $ok57page = ($page57.Length -gt 0) -and
     ($page57 -notmatch 'Полнота данных') -and ($page57 -notmatch 'по оплате, без НДС')
 $ok57rep = ($rep57 -match 'class="rlogo"') -and ($rep57 -notmatch 'Полнота данных') -and ($rep57 -notmatch 'Граф связей') -and ($rep57 -notmatch 'по оплате, без НДС')
 Assert-Case 'TC-57' 'Страница: прокрутка «Сработавшие индикаторы» и «Проверено, признак не выявлен», без «Полноты данных»; отчёт: логотип, без «Графа связей» и «Полноты данных»' ($ok57page -and $ok57rep) ("страница=" + $ok57page + ", отчёт=" + $ok57rep)
+
+# ---------------- TC-58..TC-61: live-проверка физлиц (mock) ----------------
+$script:MockPersonTexts = @{}
+$script:MockPersonApi = @{}
+
+function Invoke-LivePersonMockCase {
+    param(
+        [string]$Fio,
+        [string]$Inn,
+        [string]$BirthDate,
+        [hashtable]$MockTexts = @{},
+        [hashtable]$MockApi = @{},
+        [string]$InnCompany = '7701234560'
+    )
+
+    $script:MockPersonTexts = @{
+        'terr-list'        = '<html></html>'
+        'TerroristSearch'  = '{"recordsFiltered":0,"data":[]}'
+        'minjust'          = '{"values":[]}'
+        'disqualified-proc'= '{"rowCount":0,"data":[]}'
+        'rom-search'       = '{"rowCount":0,"data":[]}'
+        'disqualified.do'  = '<html></html>'
+        'rom'              = '<html></html>'
+        'checko'           = ''
+    }
+    foreach ($k in $MockTexts.Keys) { $script:MockPersonTexts[$k] = $MockTexts[$k] }
+
+    $script:MockPersonApi = @{
+        fedresurs = @{ success = 1; total_count = 0; records = @() }
+        fssp      = @{ done = 1; result = @() }
+        arbitr    = @{ Success = 1; PagesCount = 1; Cases = @() }
+        arbdetail = $null
+    }
+    foreach ($k in $MockApi.Keys) { $script:MockPersonApi[$k] = $MockApi[$k] }
+
+    $origExt = ${function:Invoke-ExternalHttp}
+    $origApi = ${function:Invoke-ApiAssistGet}
+    $origKey = ${function:Test-ApiKeyConfigured}
+
+    Set-Item -Path function:Test-ApiKeyConfigured -Value {
+        param([string]$Name)
+        return $true
+    }
+    Set-Item -Path function:Invoke-ExternalHttp -Value {
+        param([string]$Url, [string]$Method = 'GET', [string]$Body = '', [string]$ContentType = '',
+              [System.Net.CookieContainer]$Cookies = $null, [hashtable]$Headers = $null, [int]$TimeoutSec = 30)
+        $res = @{ ok = $true; status = 200; text = ''; error = '' }
+        $t = $script:MockPersonTexts
+        if ($Url -like '*fedsfm.ru/documents/terr-list*') { $res.text = $t['terr-list']; return $res }
+        if ($Url -like '*fedsfm.ru/TerroristSearch*') { $res.text = $t['TerroristSearch']; return $res }
+        if ($Url -like '*reestrs.minjust.gov.ru*') { $res.text = $t['minjust']; return $res }
+        if ($Url -like '*disqualified-proc.json*') { $res.text = $t['disqualified-proc']; return $res }
+        if ($Url -like '*disqualified.do*') { $res.text = $t['disqualified.do']; return $res }
+        if ($Url -like '*rom/search-proc.json*') { $res.text = $t['rom-search']; return $res }
+        if ($Url -like '*service.nalog.ru/rom/*') { $res.text = $t['rom']; return $res }
+        if ($Url -like '*checko.ru/person/*') {
+            if ($t['checko']) { $res.text = $t['checko']; return $res }
+            $res.ok = $false; $res.status = 404; $res.text = ''; return $res
+        }
+        $res.ok = $false; $res.status = 0; $res.error = 'mock: unknown url'; return $res
+    }
+    Set-Item -Path function:Invoke-ApiAssistGet -Value {
+        param([string]$Path, [hashtable]$Query = @{}, [int]$TimeoutSec = 40)
+        $a = $script:MockPersonApi
+        if ($Path -eq '/parser/fedresurs_api/search_fiz') { return $a['fedresurs'] }
+        if ($Path -eq '/parser/fssp_api/search_fiz') { return $a['fssp'] }
+        if ($Path -eq '/parser/arbitr_api/search') { return $a['arbitr'] }
+        if ($Path -eq '/parser/arbitr_api/details_by_number') { if ($null -ne $a['arbdetail']) { return $a['arbdetail'] }; return $null }
+        return $null
+    }
+    try {
+        $chk = New-Check -Inn $InnCompany
+        $pin = @{ fio = $Fio; inn = $Inn; birthDate = $BirthDate; role = 'director'; share = 0 }
+        return (Invoke-PersonCheck -Check $chk -PersonInput $pin -Options @{ liveCrossCheck = $true })
+    } finally {
+        Set-Item -Path function:Invoke-ExternalHttp -Value $origExt
+        Set-Item -Path function:Invoke-ApiAssistGet -Value $origApi
+        Set-Item -Path function:Test-ApiKeyConfigured -Value $origKey
+    }
+}
+
+# TC-58: все источники отработали, нарушений нет
+$res58 = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02'
+$src58 = @($res58.sources)
+$ip58_06 = @($res58.indicators | Where-Object { $_.code -eq 'IP-06' })[0]
+$ip58_08 = @($res58.indicators | Where-Object { $_.code -eq 'IP-08' })[0]
+$ok58 = ($null -ne $res58) -and (@($res58.stopFactors).Count -eq 0) -and ($src58.Count -ge 7) -and
+        ($res58.amlStatus -eq 'clear') -and ($ip58_06.status -eq 'clean') -and ($ip58_08.status -eq 'clean')
+Assert-Case 'TC-58' 'Live-проверка физлица (mock): источники вызываются, стопов нет' $ok58 ("стопов=" + @($res58.stopFactors).Count + ", источников=" + $src58.Count + ", AML=" + $res58.amlStatus + ", IP-06=" + $ip58_06.status + ", IP-08=" + $ip58_08.status)
+
+# TC-59: стоп-факторы от открытых источников (115-ФЗ, иноагенты, РДЛ, РОМ, ЕФРСБ, ст. 47 ФССП)
+$r59a = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02' -MockTexts @{
+    'TerroristSearch' = '{"recordsFiltered":1,"data":[{"FullName":"ИВАНОВ ИВАН ИВАНОВИЧ"}]}'
+}
+$r59b = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02' -MockTexts @{
+    'minjust' = '{"values":[{"field_2_s":"ИВАНОВ ИВАН ИВАНОВИЧ","field_3_s":"решение","field_4_dt":"2024-05-10T00:00:00"}]}'
+}
+$r59c = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02' -MockTexts @{
+    'disqualified-proc' = '{"rowCount":1,"data":[{"ФИО":"Иванов Иван Иванович","НаимОрг":"ООО Тест","Должность":"директор","ДисквСрок":"1 год","КвалификацияТекст":"ст. 5.27 КоАП","ДатаКонДискв":"2099-12-31"}]}'
+}
+$r59d = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02' -MockTexts @{
+    'rom-search' = '{"rowCount":1,"data":[{"НаимОрг":"ООО Тест","ДатаРеш":"2026-01-10","НомРеш":"123"}]}'
+}
+$r59e = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02' -MockApi @{
+    fedresurs = @{ success = 1; total_count = 1; records = @(@{ inn = '770100112233'; debtor = 'Иванов Иван Иванович' }) }
+}
+$r59f = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02' -MockApi @{
+    fssp = @{ done = 1; result = @(@{
+        process_title = '123/26/36060-ИП'; debtor_name = 'Иванов Иван Иванович'; debtor_dob = '1980-01-02';
+        subjects = @(@{ title = 'Сумма долга'; sum = '1000' });
+        stop_reason = 'Окончание исполнительного производства по ст. 47 ФЗ-229'
+    }) }
+}
+$ok59 = ($r59a.stopFactors[0].code -eq 'IP-01') -and ($r59b.stopFactors[0].code -eq 'IP-13') -and
+        ($r59c.stopFactors[0].code -eq 'IP-03') -and ($r59d.stopFactors[0].code -eq 'IP-14') -and
+        ($r59e.stopFactors[0].code -eq 'IP-02') -and ($r59f.stopFactors[0].code -eq 'IP-02') -and
+        ([string]$r59f.stopFactors[0].source -eq 'ФССП')
+Assert-Case 'TC-59' 'Live-проверка физлица (mock): стопы IP-01, IP-13, IP-03, IP-14, IP-02 (ЕФРСБ и ФССП ст. 47)' $ok59 ("115-ФЗ=" + $r59a.stopFactors[0].code + ", иноагент=" + $r59b.stopFactors[0].code + ", РДЛ=" + $r59c.stopFactors[0].code + ", РОМ=" + $r59d.stopFactors[0].code + ", ЕФРСБ=" + $r59e.stopFactors[0].code + ", ФССП-ст47=" + $r59f.stopFactors[0].code)
+
+# TC-60: балльные индикаторы IP-06 (ФССП) и IP-08 (арбитраж)
+$arbCases60 = @(
+    @{ CaseNumber = 'А1-1/2026'; CaseType = 'Г'; Court = 'АС Тест'; StartDate = '2026-01-10';
+       Plaintiffs = @(@{ Name = 'Банк'; Inn = '7700000001' }); Respondents = @(@{ Name = 'Иванов Иван Иванович'; Inn = '770100112233' }) },
+    @{ CaseNumber = 'А1-2/2026'; CaseType = 'Г'; Court = 'АС Тест'; StartDate = '2025-02-10';
+       Plaintiffs = @(@{ Name = 'ООО Тест'; Inn = '7700000002' }); Respondents = @(@{ Name = 'Иванов Иван Иванович'; Inn = '770100112233' }) }
+)
+$res60 = Invoke-LivePersonMockCase -Fio 'Иванов Иван Иванович' -Inn '770100112233' -BirthDate '1980-01-02' -MockApi @{
+    fssp = @{ done = 1; result = @(@{
+        process_title = '999/26/36060-ИП'; debtor_name = 'Иванов Иван Иванович'; debtor_dob = '1980-01-02';
+        subjects = @(@{ title = 'Сумма долга'; sum = '1500000' })
+    }) }
+    arbitr = @{ Success = 1; PagesCount = 1; Cases = $arbCases60 }
+    arbdetail = @{ Success = 1; Cases = @(@{ CaseNumber = 'А1-1/2026'; State = 'Рассматривается'; Finished = $false;
+        CaseInstances = @(@{ InstanceEvents = @(@{ Date = '2026-01-10'; ClaimSum = 250000 }) }) }) }
+}
+$i60_06 = @($res60.indicators | Where-Object { $_.code -eq 'IP-06' })[0]
+$i60_08 = @($res60.indicators | Where-Object { $_.code -eq 'IP-08' })[0]
+$ok60 = ($i60_06.status -eq 'fired') -and ([string]$i60_06.fact -match '1\s500\s000') -and
+        ($i60_08.status -eq 'fired') -and ([string]$i60_08.fact -match 'ответчика: 2 дел') -and
+        ([string]$i60_08.fact -match '500\s000') -and ([string]$i60_08.fact -match 'в производстве: 2')
+Assert-Case 'TC-60' 'Live-проверка физлица (mock): IP-06 (ФССП > 1 млн) и IP-08 (ответчик в арбитраже)' $ok60 ("IP-06=" + $i60_06.status + " (" + $i60_06.fact + "); IP-08=" + $i60_08.status + " (" + $i60_08.fact + ")")
+
+# TC-61: вывод источников физлиц в WEB-странице и в отчёте (PDF-шаблон)
+$v61 = $r2.verdict
+$v61.persons = @($res60)
+$page61 = ''; $rep61 = ''
+try {
+    $page61 = [string](Build-CheckPage -Check $r2.check)
+    $rep61 = [string](Build-ReportHtml -Verdict $v61 -Check $r2.check)
+} catch { }
+$ok61 = ($page61 -match 'Проверка физических лиц по источникам') -and ($rep61 -match 'Проверка физических лиц по источникам') -and
+        ($page61 -match 'ФССП — исполнительные производства') -and ($rep61 -match 'ФССП — исполнительные производства') -and
+        ($page61 -match 'ответчик — 2 дел') -and ($rep61 -match 'ответчик — 2 дел')
+Assert-Case 'TC-61' 'Результаты проверки физлиц по источникам выводятся в WEB-странице и в отчёте (PDF)' $ok61 ("страница=" + ($page61 -match 'Проверка физических лиц по источникам') + ", отчёт=" + ($rep61 -match 'Проверка физических лиц по источникам'))
 
 # ---------------- итог ----------------
 Write-Host ""
