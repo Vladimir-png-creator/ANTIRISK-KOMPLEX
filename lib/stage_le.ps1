@@ -355,6 +355,19 @@ function Invoke-StageLe {
         }
     }
 
+    # ---------- лизинг: API-ASSIST fedresurs_zalog_api + счётчики ЧЕККО ----------
+    $leasingSubject = $null
+    if ($sourceMode -ne 'demo') {
+        if ((Test-ApiKeyConfigured 'aggregator') -or (Test-CheckoConfigured)) {
+            try { $leasingData = Get-LeasingInfo -Inn $inn } catch { $leasingData = $null }
+            if ($null -ne $leasingData) {
+                $company['leasing'] = $leasingData
+                $leasingSubject = $leasingData
+                Add-Log $Check 'le.leasing' ('Лизинг: источник ' + $leasingData.source + ', заключено ' + $leasingData.totalConcluded + ', действующих ' + $leasingData.active + ', прекращённых ' + $leasingData.stopped) | Out-Null
+            }
+        }
+    }
+
     # ---------- реквизиты ----------
     $linkedOrgsTmp = Get-Prop $company 'linkedOrgs'
     if ($null -eq $linkedOrgsTmp) { $linkedOrgsTmp = @() }
@@ -384,6 +397,7 @@ function Invoke-StageLe {
         linkedOrgs = @($linkedOrgsTmp)
         arbitration = $arbSubject
         enforcements = $enfSubject
+        leasing = $leasingSubject
     }
 
     Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.NAME' -Value $company.name -Source $factSource -Conf 1.0) | Out-Null

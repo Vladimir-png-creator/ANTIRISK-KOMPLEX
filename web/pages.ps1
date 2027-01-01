@@ -441,6 +441,87 @@ function Build-CheckPage {
 "@
     }
 
+    # ---------- лизинг ----------
+    $leasingBlock = ''
+    $lz = $null
+    if ($null -ne $v.subject) { $lz = Get-Prop $v.subject 'leasing' }
+    if ($null -ne $lz) {
+        $lzItems = @()
+        foreach ($it in (Get-PropList $lz 'items')) { if ($null -ne $it) { $lzItems += $it } }
+        $lzTotal = [int](Get-Prop $lz 'totalConcluded')
+        $lzActive = [int](Get-Prop $lz 'active')
+        $lzStopped = [int](Get-Prop $lz 'stopped')
+        $lzEarly = [int](Get-Prop $lz 'earlyStopped')
+        $lzSrc = [string](Get-Prop $lz 'source')
+        $maxEnd = $null
+        foreach ($it in $lzItems) {
+            $ed = ConvertTo-DateOrNull ([string](Get-Prop $it 'endDate'))
+            if ($null -ne $ed -and ($null -eq $maxEnd -or $ed -gt $maxEnd)) { $maxEnd = $ed }
+        }
+        $termVal = '—'
+        if ($null -ne $maxEnd) { $termVal = 'до ' + $maxEnd.ToString('dd.MM.yyyy') }
+        $lessorNames = @(); $hiddenCnt = 0
+        foreach ($it in $lzItems) {
+            if ([bool](Get-Prop $it 'lessorHidden')) { $hiddenCnt++; continue }
+            $ln = [string](Get-Prop $it 'lessorName')
+            if ($ln -and ($lessorNames -notcontains $ln)) { $lessorNames += $ln }
+        }
+        $lessorText = '—'
+        if ($lessorNames.Count -gt 0) { $lessorText = ($lessorNames -join '; ') }
+        elseif ($hiddenCnt -gt 0) { $lessorText = 'Сведения скрыты (ПП РФ №5)' }
+        $lzSub = 'по данным Федресурса'
+        if ($lzEarly -gt 0) { $lzSub = 'досрочно: ' + $lzEarly }
+        $lzTiles = '<div class="grid4">' +
+            '<div class="tile org-tile"><div class="cap">Всего заключено</div><div class="n">' + $lzTotal + '</div><div class="sub">договоров лизинга</div></div>' +
+            '<div class="tile org-tile"><div class="cap">Действующих</div><div class="n">' + $lzActive + '</div><div class="sub">без прекращения</div></div>' +
+            '<div class="tile org-tile"><div class="cap">Прекращённых</div><div class="n">' + $lzStopped + '</div><div class="sub">' + (Get-HtmlEncoded $lzSub) + '</div></div>' +
+            '<div class="tile org-tile"><div class="cap">Срок</div><div class="n" style="font-size:16px">' + (Get-HtmlEncoded $termVal) + '</div><div class="sub">максимальный срок действующих</div></div>' +
+            '</div>'
+        $lzAlert = ''
+        if ($lzEarly -gt 0) { $lzAlert += '<div class="err"><b>АЛЯРМ: досрочное прекращение лизинга.</b> Прекращено ранее предусмотренного срока: ' + $lzEarly + '.</div>' }
+        $lzCheckoStops = [int](Get-Prop $lz 'checkoStops')
+        if ($lzCheckoStops -gt 0 -and $lzEarly -eq 0) {
+            $sd = (Get-PropList $lz 'checkoStopDates')
+            $noteTxt = 'По ЧЕККО прекращено договоров: ' + $lzCheckoStops
+            if ($sd.Count -gt 0) { $noteTxt += ' (даты: ' + (@($sd | ForEach-Object { Format-DateRu $_ }) -join ', ') + ')' }
+            $noteTxt += '. Детали и предусмотренный срок в API-ASSIST не получены — проверьте на Федресурсе.'
+            $lzAlert += '<div class="note">' + (Get-HtmlEncoded $noteTxt) + '</div>'
+        }
+        $lzRows = ''
+        foreach ($it in $lzItems) {
+            $cn = [string](Get-Prop $it 'contractNumber')
+            if (-not $cn) { $cn = [string](Get-Prop $it 'messageNumber') }
+            $cd = [string](Get-Prop $it 'contractDate')
+            $docTxt = Get-HtmlEncoded $cn
+            if ($cd) { $docTxt += '<br><span class="small">от ' + (Get-HtmlEncoded (Format-DateRu $cd)) + '</span>' }
+            $sdIt = [string](Get-Prop $it 'startDate'); $edIt = [string](Get-Prop $it 'endDate')
+            $termTxt = (Get-HtmlEncoded (Format-DateRu $sdIt)) + ' — ' + (Get-HtmlEncoded (Format-DateRu $edIt))
+            $st = [string](Get-Prop $it 'status')
+            $early = [bool](Get-Prop $it 'early')
+            $stopD = [string](Get-Prop $it 'stopDate')
+            $stTxt = 'действует'; $stCls = 'zone-low'
+            $ckIt = [string](Get-Prop $it 'closeKind')
+            if ($st -ne 'active' -or $stopD) {
+                if ($early -or $ckIt -eq 'early') { $stTxt = 'прекращён досрочно'; $stCls = 'zone-stop' }
+                elseif ($ckIt -eq 'planned') { $stTxt = 'Плановое завершение ДЛ'; $stCls = 'zone-low' }
+                else { $stTxt = 'прекращён'; $stCls = 'zone-high' }
+            }
+            if ($st -eq 'expired' -and -not $stopD -and -not $early) { $stTxt = 'истёк срок'; $stCls = 'zone-medium' }
+            if ($stopD) { $termTxt += '<br><span class="small">прекращён: ' + (Get-HtmlEncoded (Format-DateRu $stopD)) + '</span>' }
+            $ln = [string](Get-Prop $it 'lessorName')
+            if ([bool](Get-Prop $it 'lessorHidden') -or -not $ln) { $ln = 'Сведения скрыты (ПП РФ №5)' }
+            elseif ([bool](Get-Prop $it 'lessorByContract')) { $ln += ' (определено по номеру ДФА)' }
+            $lzRows += '<tr><td>' + $docTxt + '</td><td>' + $termTxt + '</td><td><span class="badge ' + $stCls + '">' + $stTxt + '</span></td><td>' + (Get-HtmlEncoded $ln) + '</td></tr>'
+        }
+        $lzTable = ''
+        if ($lzRows) {
+            $lzTable = '<div class="table-scroll"><table><tr><th style="width:22%">Договор</th><th style="width:27%">Срок</th><th style="width:17%">Статус</th><th>Лизинговая компания</th></tr>' + $lzRows + '</table></div>'
+        }
+        $leasingBlock = '<div class="card"><h3 style="margin-top:0">Лизинг</h3>' + $lzAlert + $lzTiles +
+            '<div class="org-summary" style="margin-top:12px"><b>Лизинговая компания:</b> ' + (Get-HtmlEncoded $lessorText) + '</div>' +
+            $lzTable + '<div class="small" style="margin-top:6px">Источник: ' + (Get-HtmlEncoded $lzSrc) + '; Федресурс (ЕФРСФДЮЛ).</div></div>'
+    }
+
     # ---------- связанные лица ----------
     $personsBlock = ''
     if ($v.persons.Count -gt 0) {
@@ -913,9 +994,15 @@ function Build-CheckPage {
     if ($v.advice.Count -gt 0) {
         $items = ''
         foreach ($a in $v.advice) {
+            if ($null -eq $a) { continue }
+            # Устаревшая рекомендация «Проверка неполная» в отчёт не выводится
+            # (в т.ч. в записях журнала, сохранённых до её удаления).
+            if ([string]$a.title -eq 'Проверка неполная') { continue }
             $items += '<div class="advice"><div class="t">' + (Get-HtmlEncoded $a.title) + '</div><div>' + (Get-HtmlEncoded $a.text) + '</div></div>'
         }
-        $adviceBlock = "<div class=`"card`"><h3 style=`"margin-top:0`">Рекомендации</h3>$items</div>"
+        if ($items) {
+            $adviceBlock = "<div class=`"card`"><h3 style=`"margin-top:0`">Рекомендации</h3>$items</div>"
+        }
     }
 
     # ---------- кнопки ----------
@@ -929,7 +1016,7 @@ function Build-CheckPage {
 
     # WEB-отчёт: шапка организации + вердикт + связанные лица + индикаторы и т.д.
     # Верхние плашки (навигация и шаги 1–4) на странице отчёта не показываем.
-    $content = $head + $stopsBlock + $orgBlock + $personsBlock + $personSourcesBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $adviceBlock + $buttons
+    $content = $head + $stopsBlock + $orgBlock + $leasingBlock + $personsBlock + $personSourcesBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $fsspBlock + $firedBlock + $cleanBlock + $stmtBlock + $adviceBlock + $buttons
     return (Get-PageShell -Title 'Результат проверки' -Content $content -HideNav $true)
 }
 

@@ -110,19 +110,6 @@ function Get-Recommendations {
         }
     }
 
-    # Неполнота проверки — отдельной рекомендацией для любой зоны: человек
-    # должен видеть, что балл поднят не из-за найденных признаков.
-    $notChecked = @($Verdict.notChecked)
-    if ($notChecked.Count -gt 0) {
-        $codes = @($notChecked | ForEach-Object { $_.code })
-        $advice += @{
-            kind  = 'note'
-            title = 'Проверка неполная'
-            text  = ('Не проверено индикаторов: ' + $notChecked.Count + ' (' + (($codes | Select-Object -First 8) -join ', ') + $(if ($codes.Count -gt 8) { ' и др.' } else { '' }) + '). ' +
-                     'Часть источников в этом режиме недоступна, поэтому отсутствие срабатываний не означает отсутствие риска. Балл поднят по поправке на полноту.')
-        }
-    }
-
     return $advice
 }
 

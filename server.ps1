@@ -427,7 +427,11 @@ try {
                     $bytes = [System.IO.File]::ReadAllBytes($pdfPath)
                     $context.Response.StatusCode = 200
                     $context.Response.ContentType = 'application/pdf'
-                    $context.Response.AddHeader('Content-Disposition', ('attachment; filename="antirisk-' + $chk.inn + '.pdf"'))
+                    # Имя скачиваемого файла: ANTIRISK_ООО (НАЗВАНИЕ). ДД.ММ.ГГГГ.pdf;
+                    # кириллица передаётся по RFC 5987 (filename*), ASCII-имя — запасное.
+                    $pdfFileName = Get-ReportPdfFileName -Verdict $chk.verdict -Check $chk
+                    $pdfFileNameEnc = [System.Uri]::EscapeDataString($pdfFileName).Replace('(', '%28').Replace(')', '%29').Replace("'", '%27')
+                    $context.Response.AddHeader('Content-Disposition', ("attachment; filename=`"antirisk-" + $chk.inn + ".pdf`"; filename*=UTF-8''" + $pdfFileNameEnc))
                     $context.Response.ContentLength64 = $bytes.Length
                     $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
                     $context.Response.Close()

@@ -860,15 +860,23 @@ $page57 = ''
 try {
     . (Join-Path $script:AppRoot 'web/ui.ps1')
     . (Join-Path $script:AppRoot 'web/pages.ps1')
+    # Устаревшая рекомендация «Проверка неполная» (как в старых записях журнала)
+    # не должна выводиться ни на странице, ни в отчёте.
+    $rHigh.check.verdict.advice = @($rHigh.check.verdict.advice) + @(
+        @{ kind = 'note'; title = 'Проверка неполная'; text = 'Не проверено индикаторов: 24 (IB-04, IB-07 и др.).' }
+    )
     $page57 = [string](Build-CheckPage -Check $rHigh.check)
-} catch { $page57 = '' }
-$rep57 = [string]$html
+    $recs57 = @(Get-Recommendations -Verdict $rHigh.check.verdict)
+} catch { $page57 = ''; $recs57 = @() }
+$rep57 = [string](Build-ReportHtml -Verdict $rHigh.check.verdict -Check $rHigh.check)
 $ok57page = ($page57.Length -gt 0) -and
     ($page57 -match 'table-scroll"><table><tr><th style="width:7%">Код</th><th style="width:26%">Показатель</th>') -and
     ($page57 -match 'table-scroll"><table><tr><th style="width:7%">Код</th><th style="width:40%">Проверка</th>') -and
-    ($page57 -notmatch 'Полнота данных') -and ($page57 -notmatch 'по оплате, без НДС')
-$ok57rep = ($rep57 -match 'class="rlogo"') -and ($rep57 -notmatch 'Полнота данных') -and ($rep57 -notmatch 'Граф связей') -and ($rep57 -notmatch 'по оплате, без НДС')
-Assert-Case 'TC-57' 'Страница: прокрутка «Сработавшие индикаторы» и «Проверено, признак не выявлен», без «Полноты данных»; отчёт: логотип, без «Графа связей» и «Полноты данных»' ($ok57page -and $ok57rep) ("страница=" + $ok57page + ", отчёт=" + $ok57rep)
+    ($page57 -notmatch 'Полнота данных') -and ($page57 -notmatch 'по оплате, без НДС') -and
+    ($page57 -notmatch 'Проверка неполная')
+$ok57rep = ($rep57 -match 'class="rlogo"') -and ($rep57 -notmatch 'Полнота данных') -and ($rep57 -notmatch 'Граф связей') -and ($rep57 -notmatch 'по оплате, без НДС') -and ($rep57 -notmatch 'Проверка неполная')
+$ok57gen = (@($recs57 | Where-Object { [string]$_.title -eq 'Проверка неполная' }).Count -eq 0)
+Assert-Case 'TC-57' 'Страница: прокрутка «Сработавшие индикаторы» и «Проверено, признак не выявлен», без «Полноты данных» и «Проверки неполной»; отчёт: логотип, без «Графа связей», «Полноты данных» и «Проверки неполной»' ($ok57page -and $ok57rep -and $ok57gen) ("страница=" + $ok57page + ", отчёт=" + $ok57rep + ", формирование=" + $ok57gen)
 
 # ---------------- TC-58..TC-61: live-проверка физлиц (mock) ----------------
 $script:MockPersonTexts = @{}
@@ -1093,6 +1101,55 @@ $ok65 = ($iDesc65 -ge 0) -and ($iPers65 -gt $iDesc65) -and
         ($rep65 -match 'Кто проверялся') -and ($rep65 -match 'Вектор-Логистика — организация') -and
         ($rep65 -match 'Основные показатели') -and ($rep65 -match 'Дата регистрации')
 Assert-Case 'TC-65' 'Описание организации и основные показатели выводятся перед связанными физическими лицами в WEB и в отчёте (PDF)' $ok65 ("WEB: блок=" + ($iDesc65 -ge 0) + ", до связанных лиц=" + ($iPers65 -gt $iDesc65) + ", сводка=" + ($page65 -match 'Вектор-Логистика — организация') + "; PDF: показатели=" + ($rep65 -match 'Основные показатели'))
+
+# ---------------- TC-66: лизинг — счётчики, срок, ЛК, алярм досрочного прекращения ----------------
+$origApi66 = ${function:Invoke-ApiAssistGet}
+$origCheko66 = ${function:Invoke-Checko}
+$origTestAgg66 = ${function:Test-ApiKeyConfigured}
+$origTestChk66 = ${function:Test-CheckoConfigured}
+function Test-ApiKeyConfigured { param([string]$Name) return $true }
+function Test-CheckoConfigured { return $true }
+function Invoke-ApiAssistGet {
+    param([string]$Path, [hashtable]$Query = @{}, [int]$TimeoutSec = 15)
+    if ($Path -eq '/parser/fedresurs_zalog_api/') {
+        return @{ success = 1; total_messages_count = 2; total_pages_count = 1; messages = @(
+            @{ number = '1'; publish_date = '2024-01-10'; type = 'Заключение договора финансовой аренды (лизинга)'; contract_number = 'Л-001'; contract_date = '2024-01-09'; start_date = '2024-01-09'; end_date = '2029-01-09'; stop_date = ''; stop_reason = ''; publisher = @{ name = 'ООО "ЛК Тест"'; inn = '7700000001' }; subjects = @(@{ classifier_name = 'Автомобили' }) },
+            @{ number = '2'; publish_date = '2024-02-10'; type = 'Заключение договора финансовой аренды (лизинга)'; contract_number = 'Л-002'; contract_date = '2024-02-09'; start_date = '2024-02-09'; end_date = '2029-02-09'; stop_date = '2025-06-01'; stop_reason = 'Расторжение по соглашению сторон'; publisher = @{ name = 'Сведения скрыты в соответствии с требованиями постановления Правительства РФ от 12.01.2018 г. №5'; inn = '' }; subjects = @(@{ classifier_name = 'Автомобили' }) }
+        ) }
+    }
+    return $null
+}
+function Invoke-Checko {
+    param([string]$Method, [hashtable]$Params = @{})
+    if ($Method -eq 'fedresurs') {
+        return @{ Записи = @(
+            @{ Тип = 'FinancialLeaseContract'; ТипНаим = 'Заключение договора финансовой аренды (лизинга)'; Дата = '2024-01-10'; GUID = 'g1' },
+            @{ Тип = 'FinancialLeaseContract'; ТипНаим = 'Заключение договора финансовой аренды (лизинга)'; Дата = '2024-02-10'; GUID = 'g2' },
+            @{ Тип = 'StopFinancialLeaseContract2'; ТипНаим = 'Прекращение договора финансовой аренды (лизинга)'; Дата = '2025-06-01'; GUID = 'g3' }
+        ) }
+    }
+    return $null
+}
+try { $lease66 = Get-LeasingInfo -Inn '3625017613' } catch { $lease66 = $null } finally {
+    Set-Item -Path Function:Invoke-ApiAssistGet -Value $origApi66
+    Set-Item -Path Function:Invoke-Checko -Value $origCheko66
+    Set-Item -Path Function:Test-ApiKeyConfigured -Value $origTestAgg66
+    Set-Item -Path Function:Test-CheckoConfigured -Value $origTestChk66
+}
+$ok66a = ($null -ne $lease66) -and ($lease66.totalConcluded -eq 2) -and ($lease66.active -eq 1) -and ($lease66.stopped -eq 1) -and ($lease66.earlyStopped -eq 1) -and (@($lease66.items).Count -eq 2)
+$r66 = Invoke-FullCheck -Inn '7701234560' -WithStatement $false
+if ($null -ne $lease66) {
+    if ($r66.verdict.subject -is [System.Collections.IDictionary]) { $r66.verdict.subject['leasing'] = $lease66 }
+    else { Add-Member -InputObject $r66.verdict.subject -NotePropertyName leasing -NotePropertyValue $lease66 -Force }
+}
+$page66 = ''; $rep66 = ''
+try {
+    $page66 = [string](Build-CheckPage -Check $r66.check)
+    $rep66 = [string](Build-ReportHtml -Verdict $r66.verdict -Check $r66.check)
+} catch { }
+$ok66b = ($page66 -match 'Лизинг') -and ($page66 -match 'Всего заключено') -and ($page66 -match 'Действующих') -and ($page66 -match 'Прекращённых') -and ($page66 -match 'АЛЯРМ') -and ($page66 -match 'ЛК Тест') -and ($page66 -match 'Л-002')
+$ok66c = ($rep66 -match 'Лизинг') -and ($rep66 -match 'АЛЯРМ') -and ($rep66 -match 'ЛК Тест') -and ($rep66 -match 'Л-002')
+Assert-Case 'TC-66' 'Лизинг: счётчики, срок, лизинговая компания, алярм досрочного прекращения в WEB и PDF' ($ok66a -and $ok66b -and $ok66c) ("счётчики=" + $ok66a + ", WEB=" + $ok66b + ", PDF=" + $ok66c)
 
 # ---------------- итог ----------------
 Write-Host ""

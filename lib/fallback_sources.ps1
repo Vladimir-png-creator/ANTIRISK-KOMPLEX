@@ -76,7 +76,7 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.7.0' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.8.0' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
         if ($null -ne $Headers) {
@@ -1243,4 +1243,227 @@ function Invoke-AggregatorSources {
     }
     $res.ok = ($res.arbOk -or $res.enfOk -or $res.fedOk)
     return $res
+}
+
+# Справочник лизинговых компаний: определение лизингодателя по номеру ДФА.
+function Get-LeasingLessorsDictionary {
+    $f = Join-Path $script:AppRoot 'data/leasing_lessors.json'
+    try { return (Read-JsonFile $f) } catch { return $null }
+}
+
+function Find-LeasingLessorByContract {
+    param([string]$ContractNumber, $Dict = $null)
+    $cn = ([string]$ContractNumber).Trim()
+    if (-not $cn) { return $null }
+    if ($null -eq $Dict) { $Dict = Get-LeasingLessorsDictionary }
+    if ($null -eq $Dict) { return $null }
+    foreach ($l in (Get-PropList $Dict 'lessors')) {
+        if ($null -eq $l) { continue }
+        foreach ($p in (Get-PropList $l 'patterns')) {
+            $pat = [string]$p
+            if (-not $pat) { continue }
+            if ($cn -match $pat) {
+                return @{ name = [string](Get-Prop $l 'name'); inn = [string](Get-Prop $l 'inn'); matched = $true }
+            }
+        }
+    }
+    return $null
+}
+
+# Лизинг (Федресурс): сообщения из API-ASSIST fedresurs_zalog_api + счётчики ЧЕККО.
+# Возвращает структуру для subject.leasing (items — договоры из API-ASSIST,
+# счётчики — с учётом отмен/прекращений из ЧЕККО).
+function Get-LeasingInfo {
+    param([string]$Inn)
+
+    $inn = ($Inn -replace '\s', '').Trim()
+    if (-not $inn) { return $null }
+
+    $apiOk = $false
+    $apiMap = @{}
+    $apiOrder = New-Object System.Collections.ArrayList
+
+    if (Test-ApiKeyConfigured 'aggregator') {
+        $page = 1
+        $pages = 1
+        do {
+            $q = @{ text = $inn }
+            if ($page -gt 1) { $q['page'] = $page }
+            $resp = $null
+            try { $resp = Invoke-ApiAssistGet -Path '/parser/fedresurs_zalog_api/' -Query $q -TimeoutSec 20 } catch { $resp = $null }
+            if ($null -eq $resp) { break }
+            $succ = Get-Prop $resp 'success'
+            if ($null -eq $succ -or [int]$succ -ne 1) { break }
+            $apiOk = $true
+            if ($page -eq 1) {
+                $pc = Get-Prop $resp 'total_pages_count'
+                if ($null -ne $pc -and [int]$pc -gt 0) { $pages = [int]$pc }
+            }
+            foreach ($m in (Get-PropList $resp 'messages')) {
+                if ($null -eq $m) { continue }
+                $type = [string](Get-Prop $m 'type')
+                $text = [string](Get-Prop $m 'text')
+                if (-not (($type + ' ' + $text) -match '(?i)лизинг|финансовой аренды|FinancialLease')) { continue }
+
+                $cn = [string](Get-Prop $m 'contract_number')
+                $cd = [string](Get-Prop $m 'contract_date')
+                $mn = [string](Get-Prop $m 'number')
+                $key = $cn + '|' + $cd
+                if ($cn -eq '') { $key = 'MSG:' + $mn }
+
+                $pubObj = Get-Prop $m 'publisher'
+                $pubName = [string](Get-Prop $pubObj 'name')
+                $pubInn = [string](Get-Prop $pubObj 'inn')
+                $hidden = ($pubName -match 'Сведения скрыты' -or [string]::IsNullOrWhiteSpace($pubName))
+                $lessorByContract = $false
+                if ($hidden) {
+                    $dictL = $null
+                    try { $dictL = Find-LeasingLessorByContract -ContractNumber $cn } catch { $dictL = $null }
+                    if ($null -ne $dictL -and [string]$dictL.name) {
+                        $pubName = [string]$dictL.name
+                        $pubInn = [string]$dictL.inn
+                        $hidden = $false
+                        $lessorByContract = $true
+                    }
+                }
+
+                $subjList = @()
+                foreach ($subj in (Get-PropList $m 'subjects')) {
+                    if ($null -eq $subj) { continue }
+                    $cnm = [string](Get-Prop $subj 'classifier_name')
+                    if ($cnm -and ($subjList -notcontains $cnm)) { $subjList += $cnm }
+                }
+
+                $stopD = [string](Get-Prop $m 'stop_date')
+                $stopR = [string](Get-Prop $m 'stop_reason')
+                $endD = [string](Get-Prop $m 'end_date')
+                $startD = [string](Get-Prop $m 'start_date')
+                $st = 'active'
+                if ($stopD -or $stopR -or ($type -match '(?i)прекращ|расторг|Stop')) { $st = 'stopped' }
+                elseif ($endD) {
+                    $ed = ConvertTo-DateOrNull $endD
+                    if ($null -ne $ed -and $ed -lt (Get-Date).Date) { $st = 'expired' }
+                }
+                $early = $false
+                if ($stopD -and $endD) {
+                    $sd = ConvertTo-DateOrNull $stopD
+                    $ed = ConvertTo-DateOrNull $endD
+                    if ($null -ne $sd -and $null -ne $ed -and $sd -lt $ed) { $early = $true }
+                }
+                $closeKind = ''
+                if ($stopD) {
+                    if ($endD -and $early) { $closeKind = 'early' }
+                    elseif ($endD) { $closeKind = 'planned' }
+                    else { $closeKind = 'unknown' }
+                }
+
+                if ($apiMap.ContainsKey($key)) {
+                    $c = $apiMap[$key]
+                    if (-not $c.endDate -and $endD) { $c.endDate = $endD }
+                    if (-not $c.startDate -and $startD) { $c.startDate = $startD }
+                    if ($stopD) { $c.stopDate = $stopD }
+                    if ($stopR) { $c.stopReason = $stopR }
+                    if ($st -ne 'active') { $c.status = $st }
+                    if ($early) { $c.early = $true }
+                    if ($closeKind) { $c.closeKind = $closeKind }
+                    if ([bool]$c.lessorHidden -and -not $hidden) {
+                        $c.lessorName = $pubName; $c.lessorInn = $pubInn; $c.lessorHidden = $false; $c.lessorByContract = $lessorByContract
+                    }
+                } else {
+                    $apiMap[$key] = @{
+                        key = $key
+                        contractNumber = $cn
+                        contractDate = $cd
+                        messageNumber = $mn
+                        publishDate = [string](Get-Prop $m 'publish_date')
+                        startDate = $startD
+                        endDate = $endD
+                        stopDate = $stopD
+                        stopReason = $stopR
+                        status = $st
+                        early = $early
+                        closeKind = $closeKind
+                        lessorName = $pubName
+                        lessorInn = $pubInn
+                        lessorHidden = $hidden
+                        lessorByContract = $lessorByContract
+                        subjects = ($subjList -join ', ')
+                    }
+                    [void]$apiOrder.Add($key)
+                }
+            }
+            $page++
+        } while ($page -le [Math]::Min($pages, 20))
+    }
+
+    $apiItems = @()
+    foreach ($k in $apiOrder) { $apiItems += $apiMap[$k] }
+    $apiTotal = $apiItems.Count
+    $apiStopped = 0
+    $apiActive = 0
+    $earlyCount = 0
+    $hiddenCount = 0
+    foreach ($it in $apiItems) {
+        if ([string]$it.status -ne 'active') { $apiStopped++ } else { $apiActive++ }
+        if ([bool]$it.early) { $earlyCount++ }
+        if ([bool]$it.lessorHidden) { $hiddenCount++ }
+    }
+
+    $checkoOk = $false
+    $checkoConclusions = 0
+    $checkoStops = 0
+    $checkoStopDates = @()
+    if (Test-CheckoConfigured) {
+        $fr = $null
+        try { $fr = Invoke-Checko -Method 'fedresurs' -Params @{ inn = $inn; limit = '100' } } catch { $fr = $null }
+        if ($null -ne $fr) {
+            $zap = @(Get-Prop $fr 'Записи')
+            $checkoOk = $true
+            foreach ($z in $zap) {
+                if ($null -eq $z) { continue }
+                $tn = [string](Get-Prop $z 'ТипНаим')
+                $tp = [string](Get-Prop $z 'Тип')
+                $allTxt = $tn + ' ' + $tp
+                if ($allTxt -notmatch '(?i)лизинг|финансовой аренды|FinancialLease') { continue }
+                if ($allTxt -match '(?i)Прекращ|Stop') {
+                    $checkoStops++
+                    $d = [string](Get-Prop $z 'Дата')
+                    if ($d -and ($checkoStopDates -notcontains $d)) { $checkoStopDates += $d }
+                } else {
+                    $checkoConclusions++
+                }
+            }
+        }
+    }
+
+    if (-not $apiOk -and -not $checkoOk) { return $null }
+
+    $totalConcluded = $apiTotal
+    $stopped = $apiStopped
+    if ($checkoOk) {
+        if ($checkoConclusions -gt $totalConcluded) { $totalConcluded = $checkoConclusions }
+        if ($checkoStops -gt $stopped) { $stopped = $checkoStops }
+    }
+    $active = $totalConcluded - $stopped
+    if ($active -lt 0) { $active = 0 }
+
+    $srcLabel = ''
+    if ($apiOk -and $checkoOk) { $srcLabel = 'API-ASSIST + ЧЕККО' }
+    elseif ($apiOk) { $srcLabel = 'API-ASSIST' }
+    else { $srcLabel = 'ЧЕККО' }
+
+    return @{
+        checked = $true
+        source = $srcLabel
+        totalConcluded = [int]$totalConcluded
+        active = [int]$active
+        stopped = [int]$stopped
+        earlyStopped = [int]$earlyCount
+        checkoAvailable = $checkoOk
+        checkoConclusions = [int]$checkoConclusions
+        checkoStops = [int]$checkoStops
+        checkoStopDates = @($checkoStopDates)
+        hiddenLessorCount = [int]$hiddenCount
+        items = @($apiItems)
+    }
 }

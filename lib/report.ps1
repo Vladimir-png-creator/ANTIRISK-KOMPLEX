@@ -29,6 +29,130 @@ function Format-MoneyWhole {
     return ($v.ToString('N0', [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU')) + ' ₽')
 }
 
+# Имя файла PDF-отчёта для скачивания:
+# ANTIRISK_ООО (НАЗВАНИЕ). ДД.ММ.ГГГГ.pdf (для ИП — ANTIRISK_ИП (...)).
+function Get-ReportPdfFileName {
+    param($Verdict, $Check = $null)
+
+    $subject = Get-Prop $Verdict 'subject'
+    if ($null -eq $subject -and $null -ne $Check) { $subject = Get-Prop $Check 'subject' }
+
+    $type = [string](Get-Prop $subject 'type')
+    $isIp = ($type -eq 'ip' -or $type -eq 'ie')
+    $inn = [string](Get-Prop $Verdict 'inn')
+    if (-not $inn -and $null -ne $Check) { $inn = [string](Get-Prop $Check 'inn') }
+    if (-not $inn) { $inn = [string](Get-Prop $subject 'inn') }
+
+    $shortName = ([string](Get-Prop $subject 'shortName')).Trim()
+    $fullName = ([string](Get-Prop $subject 'name')).Trim()
+
+    $longForms = [ordered]@{
+        'ПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО' = 'ПАО'
+        'ОТКРЫТОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО' = 'ОАО'
+        'ЗАКРЫТОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО' = 'ЗАО'
+        'ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ' = 'ООО'
+        'АКЦИОНЕРНОЕ ОБЩЕСТВО' = 'АО'
+        'ИНДИВИДУАЛЬНЫЙ ПРЕДПРИНИМАТЕЛЬ' = 'ИП'
+        'НЕКОММЕРЧЕСКАЯ ОРГАНИЗАЦИЯ' = 'НКО'
+        'ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ' = 'ГУП'
+        'МУНИЦИПАЛЬНОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ' = 'МУП'
+    }
+    $shortForms = @('ООО','ОАО','ЗАО','ПАО','АО','ИП','НКО','ГУП','МУП','ФГУП','КФХ','ТСЖ','СНТ','АНО','ПК','ПО')
+
+    $stripQuotes = {
+        param([string]$Text)
+        return $Text.Trim().Trim([char[]]@(' ', '"', '«', '»', '“', '”', "'", '`'))
+    }
+
+    $parseForm = {
+        param([string]$Text)
+        $res = @{ form = ''; rest = '' }
+        $t = ([string]$Text).Trim()
+        if (-not $t) { return $res }
+        $upper = $t.ToUpperInvariant()
+
+        foreach ($k in $longForms.Keys) {
+            if ($upper.StartsWith($k)) {
+                $after = ''
+                if ($t.Length -gt $k.Length) {
+                    $after = $t.Substring($k.Length).TrimStart(' ', ',', '.', '-')
+                }
+                $res.form = [string]$longForms[$k]
+                $res.rest = (& $stripQuotes $after)
+                return $res
+            }
+        }
+
+        $parts = $t -split '\s+', 2
+        $first = $parts[0].Trim().ToUpperInvariant()
+        if ($shortForms -contains $first) {
+            $rest = ''
+            if ($parts.Count -gt 1) { $rest = $parts[1] }
+            elseif ($t.Length -gt $parts[0].Length) { $rest = $t.Substring($parts[0].Length) }
+            $res.form = $first
+            $res.rest = (& $stripQuotes $rest)
+            return $res
+        }
+
+        # Слитное написание формы и названия: ООО"ДТП ОНЛАЙН", ООО«ДТП ОНЛАЙН».
+        foreach ($sf in $shortForms) {
+            if ($upper.StartsWith($sf) -and $t.Length -gt $sf.Length) {
+                $next = $t.Substring($sf.Length, 1)
+                if ($next -eq '"' -or $next -eq '«' -or $next -eq '“' -or $next -eq "'") {
+                    $res.form = $sf
+                    $res.rest = (& $stripQuotes ($t.Substring($sf.Length).TrimStart(' ', '-', '.')))
+                    return $res
+                }
+            }
+        }
+
+        $res.rest = (& $stripQuotes $t)
+        return $res
+    }
+
+    $pShort = & $parseForm $shortName
+    $pFull = & $parseForm $fullName
+    $form = ''
+    $name = ''
+    if ($pShort.form) {
+        $form = $pShort.form
+        $name = $pShort.rest
+    }
+    if (-not $form -and $pFull.form) { $form = $pFull.form }
+    if (-not $name) {
+        if ($pFull.rest) { $name = $pFull.rest }
+        elseif (-not $pShort.form -and $shortName) { $name = $pShort.rest }
+    }
+    if ($isIp) { $form = 'ИП' }
+    if (-not $form) {
+        if ($isIp) { $form = 'ИП' } else { $form = 'ООО' }
+    }
+    if ($name -eq $form) { $name = '' }
+    if (-not $name) {
+        $name = $shortName
+        if (-not $name) { $name = $fullName }
+    }
+
+    # Запрещённые в имени файла Windows символы и лишние пробелы.
+    $name = [regex]::Replace($name, '[<>:"/\\|?*\x00-\x1F]', ' ')
+    $name = ($name -replace '\s+', ' ').Trim().TrimEnd('.')
+    if ($name.Length -gt 120) { $name = $name.Substring(0, 120).TrimEnd(' ', '.') }
+    if (-not $name) {
+        if ($inn) { $name = 'ИНН ' + $inn } else { $name = 'без названия' }
+    }
+
+    $dt = $null
+    if ($null -ne $Verdict) { $dt = ConvertTo-DateOrNull (Get-Prop $Verdict 'checkedAt') }
+    if ($null -eq $dt -and $null -ne $Check) {
+        $dt = ConvertTo-DateOrNull (Get-Prop $Check 'finishedAt')
+        if ($null -eq $dt) { $dt = ConvertTo-DateOrNull (Get-Prop $Check 'startedAt') }
+    }
+    if ($null -eq $dt) { $dt = (Get-Date).Date }
+    $dateTxt = $dt.ToString('dd.MM.yyyy')
+
+    return ('ANTIRISK_' + $form + ' (' + $name + '). ' + $dateTxt + '.pdf')
+}
+
 # Возраст компании с даты регистрации: «4 года 8 месяцев».
 function Get-OrgAgeText {
     param($RegDate)
@@ -327,6 +451,8 @@ function Build-ReportHtml {
   ul { margin: 4px 0 8px 0; padding-left: 18px; }
   li { margin-bottom: 3px; }
   .footer { margin-top: 26px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 8pt; color: #6b7a8f; }
+  .legal-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin: 18px 0 12px 0; background: #fff; page-break-inside: avoid; }
+  .legal-txt { font-size: 10pt; color: #1f2933; line-height: 1.5; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .card { border: 1px solid #d6dee6; padding: 8px 10px; }
   .card .n { font-size: 15pt; font-weight: bold; color: #1B3A5C; }
@@ -418,6 +544,85 @@ function Build-ReportHtml {
         }
     } else {
         [void]$sb.AppendLine('<div class="note">Субъект не найден в ЕГРЮЛ либо проверка завершена до сбора реквизитов.</div>')
+    }
+
+    # лизинг (API-ASSIST fedresurs_zalog_api + счётчики ЧЕККО)
+    $lzR = $null
+    if ($null -ne $subject) { $lzR = Get-Prop $subject 'leasing' }
+    if ($null -ne $lzR) {
+        $lzItemsR = @()
+        foreach ($it in (Get-PropList $lzR 'items')) { if ($null -ne $it) { $lzItemsR += $it } }
+        $lzTotalR = [int](Get-Prop $lzR 'totalConcluded')
+        $lzActiveR = [int](Get-Prop $lzR 'active')
+        $lzStoppedR = [int](Get-Prop $lzR 'stopped')
+        $lzEarlyR = [int](Get-Prop $lzR 'earlyStopped')
+        $lzSrcR = [string](Get-Prop $lzR 'source')
+        $maxEndR = $null; $namesR = @(); $hiddenR = 0
+        foreach ($it in $lzItemsR) {
+            $ed = ConvertTo-DateOrNull ([string](Get-Prop $it 'endDate'))
+            if ($null -ne $ed -and ($null -eq $maxEndR -or $ed -gt $maxEndR)) { $maxEndR = $ed }
+            if ([bool](Get-Prop $it 'lessorHidden')) { $hiddenR++ }
+            else {
+                $ln = [string](Get-Prop $it 'lessorName')
+                if ($ln -and ($namesR -notcontains $ln)) { $namesR += $ln }
+            }
+        }
+        $termR = '—'
+        if ($null -ne $maxEndR) { $termR = 'до ' + $maxEndR.ToString('dd.MM.yyyy') }
+        $lessorR = '—'
+        if ($namesR.Count -gt 0) { $lessorR = ($namesR -join '; ') }
+        elseif ($hiddenR -gt 0) { $lessorR = 'Сведения скрыты (ПП РФ №5)' }
+
+        [void]$sb.AppendLine('<h2>Лизинг</h2>')
+        if ($lzEarlyR -gt 0) {
+            [void]$sb.AppendLine(('<div class="note"><b>АЛЯРМ: досрочное прекращение лизинга.</b> Прекращено ранее предусмотренного срока: {0}.</div>' -f $lzEarlyR))
+        }
+        $lzCsR = [int](Get-Prop $lzR 'checkoStops')
+        if ($lzCsR -gt 0 -and $lzEarlyR -eq 0) {
+            $sdR = (Get-PropList $lzR 'checkoStopDates')
+            $txtR = 'По ЧЕККО прекращено договоров: ' + $lzCsR
+            if ($sdR.Count -gt 0) { $txtR += ' (даты: ' + (@($sdR | ForEach-Object { Format-DateRu $_ }) -join ', ') + ')' }
+            $txtR += '. Детали и предусмотренный срок в API-ASSIST не получены — проверьте на Федресурсе.'
+            [void]$sb.AppendLine(('<div class="note">{0}</div>' -f (Get-HtmlEncoded $txtR)))
+        }
+        [void]$sb.AppendLine('<table class="kv">')
+        [void]$sb.AppendLine(('<tr><td>Всего заключено</td><td><b>{0}</b></td></tr>' -f $lzTotalR))
+        [void]$sb.AppendLine(('<tr><td>Действующих</td><td>{0}</td></tr>' -f $lzActiveR))
+        $earlySuffix = ''
+        if ($lzEarlyR -gt 0) { $earlySuffix = ' (досрочно: ' + $lzEarlyR + ')' }
+        [void]$sb.AppendLine(('<tr><td>Прекращённых</td><td>{0}{1}</td></tr>' -f $lzStoppedR, $earlySuffix))
+        [void]$sb.AppendLine(('<tr><td>Срок</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $termR)))
+        [void]$sb.AppendLine(('<tr><td>Лизинговая компания</td><td>{0}</td></tr>' -f (Get-HtmlEncoded $lessorR)))
+        [void]$sb.AppendLine('</table>')
+        if ($lzItemsR.Count -gt 0) {
+            [void]$sb.AppendLine('<div class="table-scroll"><table><tr><th style="width:20%">Договор</th><th style="width:26%">Срок</th><th style="width:16%">Статус</th><th>Лизинговая компания</th></tr>')
+            foreach ($it in $lzItemsR) {
+                $cn = [string](Get-Prop $it 'contractNumber')
+                if (-not $cn) { $cn = [string](Get-Prop $it 'messageNumber') }
+                $cd = [string](Get-Prop $it 'contractDate')
+                $doc = Get-HtmlEncoded $cn
+                if ($cd) { $doc += '<br><span class="small">от ' + (Get-HtmlEncoded (Format-DateRu $cd)) + '</span>' }
+                $sdIt = [string](Get-Prop $it 'startDate'); $edIt = [string](Get-Prop $it 'endDate')
+                $term = (Get-HtmlEncoded (Format-DateRu $sdIt)) + ' — ' + (Get-HtmlEncoded (Format-DateRu $edIt))
+                $stopD = [string](Get-Prop $it 'stopDate')
+                if ($stopD) { $term += '<br><span class="small">прекращён: ' + (Get-HtmlEncoded (Format-DateRu $stopD)) + '</span>' }
+                $st = [string](Get-Prop $it 'status'); $early = [bool](Get-Prop $it 'early')
+                $ckIt = [string](Get-Prop $it 'closeKind')
+                $stTxt = 'действует'
+                if ($st -ne 'active' -or $stopD) {
+                    if ($early -or $ckIt -eq 'early') { $stTxt = 'прекращён досрочно' }
+                    elseif ($ckIt -eq 'planned') { $stTxt = 'Плановое завершение ДЛ' }
+                    else { $stTxt = 'прекращён' }
+                }
+                if ($st -eq 'expired' -and -not $stopD -and -not $early) { $stTxt = 'истёк срок' }
+                $ln = [string](Get-Prop $it 'lessorName')
+                if ([bool](Get-Prop $it 'lessorHidden') -or -not $ln) { $ln = 'Сведения скрыты (ПП РФ №5)' }
+                elseif ([bool](Get-Prop $it 'lessorByContract')) { $ln += ' (определено по номеру ДФА)' }
+                [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f $doc, $term, (Get-HtmlEncoded $stTxt), (Get-HtmlEncoded $ln)))
+            }
+            [void]$sb.AppendLine('</table></div>')
+        }
+        [void]$sb.AppendLine(('<div class="small">Источник: {0}; Федресурс (ЕФРСФДЮЛ).</div>' -f (Get-HtmlEncoded $lzSrcR)))
     }
 
     # учредители (из карточки организации: ЕГРЮЛ / ЧЕККО)
@@ -768,11 +973,16 @@ function Build-ReportHtml {
     }
 
     # ---------- 10. Рекомендации ----------
-    if ($Verdict.advice.Count -gt 0) {
-        [void]$sb.AppendLine('<h2>Рекомендации</h2>')
-        foreach ($a in $Verdict.advice) {
-            [void]$sb.AppendLine(('<div class="advice"><div class="t">{0}</div><div>{1}</div></div>' -f (Get-HtmlEncoded $a.title), (Get-HtmlEncoded $a.text)))
+    $adviceShownR = $false
+    foreach ($a in $Verdict.advice) {
+        if ($null -eq $a) { continue }
+        # Устаревшая рекомендация «Проверка неполная» в отчёт не выводится.
+        if ([string]$a.title -eq 'Проверка неполная') { continue }
+        if (-not $adviceShownR) {
+            [void]$sb.AppendLine('<h2>Рекомендации</h2>')
+            $adviceShownR = $true
         }
+        [void]$sb.AppendLine(('<div class="advice"><div class="t">{0}</div><div>{1}</div></div>' -f (Get-HtmlEncoded $a.title), (Get-HtmlEncoded $a.text)))
     }
 
     # ---------- 11. Методика и дисклеймер ----------
@@ -780,10 +990,9 @@ function Build-ReportHtml {
     [void]$sb.AppendLine(('<div class="small">Версия методики: {0}. Модель оценки: счёт значимых признаков (шаг 20, максимум 100). Зоны: низкая 0–14, средняя 15–54, высокая 55–100. Стоп-факторы проверяются до расчёта балла.</div>' -f (Get-HtmlEncoded $Verdict.methodVersion)))
     [void]$sb.AppendLine('<div class="note"><b>Дисклеймер.</b> Отчёт является информационным материалом для принятия решения и не является юридическим заключением, а также оценкой в смысле Федерального закона № 135-ФЗ. Решение о сделке принимает человек.</div>')
 
-    # ---------- приложение ----------
-    [void]$sb.AppendLine('<div class="footer">')
-    [void]$sb.AppendLine(('Хеш снимка фактов: {0}<br>Автор: {1} · Создан: {2}<br>Проверка: {3}' -f (Get-HtmlEncoded $Verdict.evidenceHash), (Get-HtmlEncoded $Verdict.author), (Get-HtmlEncoded $Verdict.createdAt), (Get-HtmlEncoded $Verdict.checkId)))
-    [void]$sb.AppendLine('</div>')
+    # ---------- правовая информация и подвал ----------
+    [void]$sb.AppendLine('<div class="legal-card"><div class="legal-txt">Программа &laquo;АНТИРИСК&raquo; &copy; Рождественский Владимир Анатольевич. Полная правовая информация — в запросной форме и в результатах проверки.</div></div>')
+    [void]$sb.AppendLine('<div class="footer">Отчёт по открытым источникам. Не является юридическим заключением: для юридически значимых решений сверяйтесь по первоисточникам.</div>')
     [void]$sb.AppendLine('</body></html>')
 
     return $sb.ToString()
