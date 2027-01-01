@@ -362,6 +362,78 @@ function Build-CheckPage {
         $foundersBlock = '<div class="card"><h3 style="margin-top:0">Учредители</h3><table><tr><th>Учредитель</th><th style="width:12%">Тип</th><th style="width:22%">ИНН</th><th style="width:10%">Доля</th></tr>' + $frows + '</table></div>'
     }
 
+    # ---------- возможные бенефициары (учредители-физлица из карточки организации) ----------
+    # Показывается сразу после блока «Учредители». Для записей журнала,
+    # сохранённых до появления verdict.beneficiaries, список строится по founders.
+    $beneficiariesBlock = ''
+    $beneList = Get-Prop $v 'beneficiaries'
+    if ($null -eq $beneList) { $beneList = @(Find-Beneficiaries -Statement $null -Company $v.subject) }
+    $beneRows = ''
+    foreach ($b in @($beneList)) {
+        if ($null -eq $b) { continue }
+        $bname = [string](Get-Prop $b 'name')
+        if (-not $bname) { continue }
+        $binn = [string](Get-Prop $b 'inn')
+        $breason = [string](Get-Prop $b 'reason')
+        $beneRows += '<tr><td>' + (Get-HtmlEncoded $bname) + '</td><td>' + (Get-HtmlEncoded $binn) + '</td><td>' + (Get-HtmlEncoded $breason) + '</td></tr>'
+    }
+    if ($beneRows) {
+        $beneficiariesBlock = '<div class="card"><h3 style="margin-top:0">Возможные бенефициары</h3><table><tr><th>Кандидат</th><th style="width:22%">ИНН</th><th style="width:40%">Основание</th></tr>' + $beneRows + '</table><p class="small" style="margin:8px 0 0">Определяются из учредителей организации (физические лица) по данным карточки ЕГРЮЛ / ЧЕККО; доля — в уставном капитале.</p></div>'
+    }
+
+    # ---------- связанные компании (группа): тот же руководитель / учредители ----------
+    # Строится из subject.linkedOrgs (карточка ЧЕККО); для записей журнала,
+    # сохранённых до появления verdict.groupCompanies, используется запасной путь.
+    $groupBlock = ''
+    $grpList = Get-Prop $v 'groupCompanies'
+    if ($null -eq $grpList) { $grpList = @(Get-GroupCompanies -Company $v.subject) }
+    $grpRows = ''
+    foreach ($g in @($grpList)) {
+        if ($null -eq $g) { continue }
+        $gname = [string](Get-Prop $g 'name')
+        $ginn = [string](Get-Prop $g 'inn')
+        $gogrn = [string](Get-Prop $g 'ogrn')
+        if (-not $gname) { $gname = $ginn }
+        if (-not $gname) { $gname = $gogrn }
+        if (-not $gname) { continue }
+        $grels = @()
+        $grv = Get-Prop $g 'relations'
+        if ($null -ne $grv) { $grels = @($grv) }
+        $gstatus = [string](Get-Prop $g 'statusText')
+        if (-not $gstatus) { $gstatus = '—' }
+        $grpRows += '<tr><td>' + (Get-HtmlEncoded $gname) + '</td><td>' + (Get-HtmlEncoded $ginn) + '</td><td>' + (Get-HtmlEncoded ($grels -join '; ')) + '</td><td>' + (Get-HtmlEncoded $gstatus) + '</td></tr>'
+    }
+    if ($grpRows) {
+        $groupBlock = '<div class="card"><h3 style="margin-top:0">Связанные компании (группа)</h3><table><tr><th>Компания</th><th style="width:14%">ИНН</th><th style="width:36%">Связь</th><th style="width:18%">Статус</th></tr>' + $grpRows + '</table><p class="small" style="margin:8px 0 0">Организации, связанные с проверяемой через её руководителя и учредителей (данные карточки ЕГРЮЛ / ЧЕККО); статусы уточняются по ЧЕККО.</p></div>'
+    }
+
+    # ---------- судебные споры (арбитраж): данные bank-checkup ----------
+    $arbBlock = ''
+    $arb = Get-Prop $v.subject 'arbitration'
+    if ($null -ne $arb -and [bool](Get-Prop $arb 'checked')) {
+        $arbRows = ''
+        foreach ($c in (ConvertTo-List (Get-Prop $arb 'items'))) {
+            if ($null -eq $c) { continue }
+            $cnum = [string](Get-Prop $c 'number')
+            $curl = [string](Get-Prop $c 'url')
+            $crole = [string](Get-Prop $c 'role')
+            $roleTxt = $crole
+            if ($crole -match '(?i)defend|ответч') { $roleTxt = 'ответчик' }
+            elseif ($crole -match '(?i)plain|ист') { $roleTxt = 'истец' }
+            $numCell = Get-HtmlEncoded $cnum
+            if ($curl) { $numCell = '<a href="' + (Get-HtmlEncoded $curl) + '" target="_blank" rel="noopener">' + (Get-HtmlEncoded $cnum) + '</a>' }
+            $arbRows += '<tr><td>' + $numCell + '</td><td>' + (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $c 'date')))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $c 'court'))) + '</td><td>' + (Get-HtmlEncoded $roleTxt) + '</td><td>' + (Format-Money ([double](Get-Prop $c 'claim'))) + '</td><td>' + (Get-HtmlEncoded ([string](Get-Prop $c 'outcome'))) + '</td></tr>'
+        }
+        if ($arbRows) {
+            $defCntArb = [int](Get-Prop $arb 'defendantCount')
+            $defSumArb = [double](Get-Prop $arb 'defendantSum')
+            $defActArb = [int](Get-Prop $arb 'defendantActive')
+            $plCntArb = [int](Get-Prop $arb 'plaintiffCount')
+            $arbSummary = 'Всего дел: ' + [int](Get-Prop $arb 'total') + '; в качестве ответчика: ' + $defCntArb + ' на сумму ' + (Format-Money $defSumArb) + ' (в производстве: ' + $defActArb + '); в качестве истца: ' + $plCntArb + '.'
+            $arbBlock = '<div class="card"><h3 style="margin-top:0">Судебные споры (арбитраж)</h3><p class="muted" style="margin:0 0 6px">' + (Get-HtmlEncoded $arbSummary) + '</p><table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>' + $arbRows + '</table><p class="small" style="margin:8px 0 0">Источник: bank-checkup (картотека арбитражных дел).</p></div>'
+        }
+    }
+
     # ---------- сработавшие индикаторы ----------
     $firedBlock = ''
     if ($v.fired.Count -gt 0) {
@@ -395,13 +467,50 @@ function Build-CheckPage {
     $stmtBlock = ''
     if ($null -ne $v.statement -and $v.statement.available) {
         $st = $v.statement
-        $crossRows = ''
-        foreach ($c in $st.crossCheck) {
-            $crossRows += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($c.name))</td><td>$(Format-MoneyShort $c.amount)</td><td>$([System.Net.WebUtility]::HtmlEncode(($c.flags -join ', ')))</td></tr>"
+        # помесячная очищенная выручка (в старых записях журнала поля нет — блок не выводится)
+        $monthlyBlock = ''
+        $monthlyList = ConvertTo-List (Get-Prop $st.cleanRevenue 'monthly')
+        if ($monthlyList.Count -gt 0) {
+            $mRows = ''
+            foreach ($m in $monthlyList) {
+                if ($null -eq $m) { continue }
+                $mRows += "<tr><td>$(Format-MonthRu ([string]$m.month))</td><td>$(Format-Money $m.sumIn)</td><td>$(Format-Money $m.excluded)</td><td><b>$(Format-Money $m.cleanRevenue)</b></td></tr>"
+            }
+            $monthlyBlock = "<h3>Очищенная выручка поступлений по месяцам</h3>`n  <table><tr><th>Месяц</th><th style=`"width:22%`">Поступления</th><th style=`"width:18%`">Исключено</th><th style=`"width:22%`">Очищенная выручка</th></tr>$mRows</table>"
         }
-        $beneRows = ''
-        foreach ($b in $st.beneficiaries) {
-            $beneRows += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($b.name))</td><td>$([System.Net.WebUtility]::HtmlEncode($b.reason))</td></tr>"
+
+        # кросс-проверка: новый формат @{incoming; outgoing}; старые записи журнала — массив
+        $cc = $st.crossCheck
+        $ccIn = Get-Prop $cc 'incoming'
+        $ccOut = Get-Prop $cc 'outgoing'
+        $ccLegacy = ($null -eq $ccIn -and $null -eq $ccOut)
+        if ($ccLegacy) { $ccOut = $cc }
+        # ConvertTo-List возвращает массив одним объектом (,@()), поэтому не через
+        # конвейер с Where-Object (иначе список станет вложенным массивом).
+        $ccInList = @()
+        foreach ($x in (ConvertTo-List $ccIn)) { if ($null -ne $x) { $ccInList += $x } }
+        $ccOutList = @()
+        foreach ($x in (ConvertTo-List $ccOut)) { if ($null -ne $x) { $ccOutList += $x } }
+        $crossBlock = ''
+        if ($ccInList.Count -gt 0 -or $ccOutList.Count -gt 0) {
+            $crossBlock = '<h3>Кросс-проверка контрагентов по рискам</h3>'
+            $ccSections = @()
+            if ($ccLegacy) { $ccSections += @{ title = ''; list = $ccOutList } }
+            else {
+                $ccSections += @{ title = 'ТОП-5 поступлений'; list = $ccInList }
+                $ccSections += @{ title = 'ТОП-5 списаний'; list = $ccOutList }
+            }
+            foreach ($sec in $ccSections) {
+                if (@($sec.list).Count -eq 0) { continue }
+                if ($sec.title) { $crossBlock += "<h4 style=`"margin:14px 0 6px;font-size:14px;color:#16304A`">$([System.Net.WebUtility]::HtmlEncode($sec.title))</h4>" }
+                $crossBlock += '<table><tr><th>Контрагент</th><th style="width:20%">Сумма</th><th style="width:28%">Признаки</th></tr>'
+                foreach ($c in $sec.list) {
+                    $rt = [string]$c.riskText
+                    if (-not $rt) { $rt = [string]($c.flags -join ', ') }
+                    $crossBlock += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($c.name))</td><td>$(Format-MoneyShort $c.amount)</td><td>$([System.Net.WebUtility]::HtmlEncode($rt))</td></tr>"
+                }
+                $crossBlock += '</table>'
+            }
         }
         $declaredRow = ''
         if ($st.cleanRevenue.declaredRevenue -gt 0) {
@@ -425,10 +534,8 @@ function Build-CheckPage {
     <tr><td>Доля наличных снятий</td><td>$([math]::Round($st.metrics.cashShare*100,1))%</td></tr>
     <tr><td>Концентрация на крупнейшем контрагенте</td><td>$([math]::Round($st.metrics.concentration*100,1))%</td></tr>
   </table>
-  <h3>Кросс-проверка контрагентов по рискам</h3>
-  <table><tr><th>Контрагент</th><th style="width:20%">Сумма</th><th style="width:28%">Признаки</th></tr>$crossRows</table>
-  <h3>Возможные бенефициары</h3>
-  <table><tr><th>Кандидат</th><th>Основание</th></tr>$beneRows</table>
+  $monthlyBlock
+  $crossBlock
 </div>
 "@
     } elseif ($null -ne $v.statement) {
@@ -470,14 +577,19 @@ function Build-CheckPage {
 
     # WEB-отчёт: шапка организации + вердикт + связанные лица + индикаторы и т.д.
     # Верхние плашки (навигация и шаги 1–4) на странице отчёта не показываем.
-    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $firedBlock + $cleanBlock + $stmtBlock + $coverageBlock + $adviceBlock + $buttons
+    $content = $head + $stopsBlock + $personsBlock + $foundersBlock + $beneficiariesBlock + $groupBlock + $arbBlock + $firedBlock + $cleanBlock + $stmtBlock + $coverageBlock + $adviceBlock + $buttons
     return (Get-PageShell -Title 'Результат проверки' -Content $content -HideNav $true)
 }
 
 function Build-HistoryPage {
+    param([string]$Notice = '')
+
+    $retentionDays = Get-JournalRetentionDays
+    [void](Remove-OldChecks)
     $store = Get-Checks
     $rows = ''
     $items = @($store.items)
+    $count = 0
     if ($items.Count -eq 0) {
         $rows = '<tr><td colspan="6" class="muted">Проверок пока нет.</td></tr>'
     } else {
@@ -492,14 +604,40 @@ function Build-HistoryPage {
             $name = ''
             if ($null -ne $c.subject) { $name = $c.subject.shortName }
             $rows += "<tr><td>$([System.Net.WebUtility]::HtmlEncode($c.inn))</td><td>$([System.Net.WebUtility]::HtmlEncode($name))</td><td>$score</td><td><span class=`"badge $cls`">$([System.Net.WebUtility]::HtmlEncode($zone))</span></td><td>$(Format-DateRu $c.startedAt)</td><td><a href=`"/check?id=$($c.checkId)`">открыть</a></td></tr>"
+            $count++
         }
     }
+
+    $noticeHtml = ''
+    if ($Notice) { $noticeHtml = '<div class="ok">' + (Get-HtmlEncoded $Notice) + '</div>' }
+
+    $clearHtml = ''
+    if ($count -gt 0) {
+        $clearHtml = '<form method="post" action="/history/clear" id="clearJournalForm" style="margin:0"><button type="submit" class="btn btn-danger btn-sm" id="clearJournalBtn">Очистить журнал</button></form>'
+    }
+
     $content = @"
 <div class="card">
   <h2 style="margin-top:0">Журнал проверок</h2>
+  $noticeHtml
   <table><tr><th style="width:14%">ИНН</th><th>Организация</th><th style="width:8%">Балл</th><th style="width:16%">Зона</th><th style="width:14%">Дата</th><th style="width:10%"></th></tr>$rows</table>
-  <p class="legal-back"><a class="btn btn-ghost btn-sm" href="/">На главную</a></p>
+  <div class="journal-actions">
+    <a class="btn btn-ghost btn-sm" href="/">На главную</a>
+    $clearHtml
+  </div>
+  <p class="small" style="margin:12px 0 0">Записи журнала старше $retentionDays дн. удаляются автоматически. Очистка журнала не удаляет сохранённые отчёты (HTML, PDF, JSON) в папке reports.</p>
 </div>
+<script>
+(function () {
+  var f = document.getElementById('clearJournalForm');
+  if (!f) return;
+  f.addEventListener('submit', function (e) {
+    if (!confirm('Очистить журнал проверок? Все записи журнала будут удалены. Сохранённые отчёты (HTML, PDF, JSON) останутся.')) { e.preventDefault(); return; }
+    var b = document.getElementById('clearJournalBtn');
+    if (b) { b.disabled = true; b.textContent = 'Очищаю…'; }
+  });
+})();
+</script>
 "@
     return (Get-PageShell -Title 'Журнал проверок' -Content $content -Active 'history')
 }

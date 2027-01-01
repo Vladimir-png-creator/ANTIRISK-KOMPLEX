@@ -75,7 +75,7 @@ function Invoke-ExternalHttp {
         $req.Method = $Method
         $req.Timeout = $TimeoutSec * 1000
         $req.ReadWriteTimeout = $TimeoutSec * 1000
-        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.1.0' })
+        $req.UserAgent = 'AntiriskKompleks/' + $(if ($script:AppVersion) { [string]$script:AppVersion } else { '2.2.0' })
         $req.Accept = 'application/json, text/plain, */*'
         if ($null -ne $Cookies) { $req.CookieContainer = $Cookies }
         if ($Body -ne '') {
@@ -180,10 +180,15 @@ function Invoke-Checko {
 # Карточка организации из ЧЕККО -> структура company платформы.
 # Возвращает hashtable или $null (если ключ не задан / сервис не ответил).
 function Get-CheckoCompanyCard {
-    param([string]$Inn)
+    param([string]$Inn = '', [string]$Ogrn = '')
 
-    $d = Invoke-Checko -Method 'company' -Params @{ inn = $Inn }
+    if ($Ogrn -and -not $Inn) {
+        $d = Invoke-Checko -Method 'company' -Params @{ ogrn = $Ogrn }
+    } else {
+        $d = Invoke-Checko -Method 'company' -Params @{ inn = $Inn }
+    }
     if ($null -eq $d) { return $null }
+    $Inn = [string](Get-Prop $d 'ИНН')
 
     $st = Get-Prop $d 'Статус'
     $stName = ''
@@ -286,6 +291,81 @@ function Get-CheckoCompanyCard {
     $massFounder = 0
     if ([bool](Get-Prop $d 'МассУчред')) { $massFounder = 1 }
 
+    # Связанные компании (группа): организации из связей руководителя и учредителей.
+    # ЧЕККО отдаёт перечни ОГРН: СвязРуковод — где лицо руководит, СвязУчред — где оно учредитель.
+    # Собственная организация в список не попадает; учредители-юрлица добавляются с долей участия.
+    $ownOgrn = [string](Get-Prop $d 'ОГРН')
+    $linkedMap = @{}
+    $linkedOrder = New-Object System.Collections.ArrayList
+    $addLinked = {
+        param([string]$Key, [string]$OgrnVal, [string]$InnVal, [string]$NameVal, [string]$Relation)
+        if (-not $Key) { return }
+        if ($OgrnVal -and $ownOgrn -and $OgrnVal -eq $ownOgrn) { return }
+        if (-not $linkedMap.ContainsKey($Key)) {
+            $linkedMap[$Key] = @{ ogrn = $OgrnVal; inn = $InnVal; name = $NameVal; relations = @() }
+            [void]$linkedOrder.Add($Key)
+        } else {
+            if (-not $linkedMap[$Key].inn -and $InnVal) { $linkedMap[$Key].inn = $InnVal }
+            if (-not $linkedMap[$Key].name -and $NameVal) { $linkedMap[$Key].name = $NameVal }
+        }
+        if ($Relation -and (@($linkedMap[$Key].relations) -notcontains $Relation)) {
+            $linkedMap[$Key].relations = @($linkedMap[$Key].relations) + $Relation
+        }
+    }
+    $addOgrnList = {
+        param($Values, [string]$Relation)
+        foreach ($v in @($Values)) {
+            if ($null -eq $v) { continue }
+            foreach ($part in ([string]$v -split '\s+')) {
+                $o = $part.Trim()
+                if ($o -match '^\d{13}$' -or $o -match '^\d{15}$') {
+                    & $addLinked ('OGRN:' + $o) $o '' '' $Relation
+                }
+            }
+        }
+    }
+    foreach ($r in $rukovod) {
+        if ($null -eq $r) { continue }
+        $rfio = [string](Get-Prop $r 'ФИО')
+        if (-not $rfio) { continue }
+        & $addOgrnList (Get-PropList $r 'СвязРуковод') ('руководитель — ' + $rfio)
+        & $addOgrnList (Get-PropList $r 'СвязУчред') ('учредитель — ' + $rfio)
+    }
+    if ($null -ne $uchred) {
+        foreach ($f in (Get-PropList $uchred 'ФЛ')) {
+            if ($null -eq $f) { continue }
+            $ffio = [string](Get-Prop $f 'ФИО')
+            if (-not $ffio) { continue }
+            & $addOgrnList (Get-PropList $f 'СвязУчред') ('учредитель — ' + $ffio)
+            & $addOgrnList (Get-PropList $f 'СвязРуковод') ('руководитель — ' + $ffio)
+        }
+        foreach ($grpKey in @('РосОрг', 'ИнОрг')) {
+            foreach ($f in (Get-PropList $uchred $grpKey)) {
+                if ($null -eq $f) { continue }
+                $nm = [string](Get-Prop $f 'НаимСокр')
+                if (-not $nm) { $nm = [string](Get-Prop $f 'НаимПолн') }
+                $finn = [string](Get-Prop $f 'ИНН')
+                $fogrn = [string](Get-Prop $f 'ОГРН')
+                if (-not $nm -and -not $finn -and -not $fogrn) { continue }
+                $shareVal = 0.0
+                $dolyaF = Get-Prop $f 'Доля'
+                if ($null -ne $dolyaF) { $shareVal = ConvertTo-NumberOrZero (Get-Prop $dolyaF 'Процент') }
+                $relText = 'учредитель (юрлицо)'
+                if ($nm) { $relText = $relText + ' — ' + $nm }
+                if ($shareVal -gt 0) { $relText = $relText + ' (доля ' + $shareVal.ToString('0.##') + '%)' }
+                $keyF = ''
+                if ($fogrn -match '^\d{13}$' -or $fogrn -match '^\d{15}$') { $keyF = 'OGRN:' + $fogrn }
+                elseif ($finn) { $keyF = 'INN:' + $finn }
+                if ($keyF) { & $addLinked $keyF $fogrn $finn $nm $relText }
+            }
+        }
+    }
+    $linkedOrgs = @()
+    foreach ($lk in $linkedOrder) {
+        $le = $linkedMap[$lk]
+        $linkedOrgs += @{ ogrn = [string]$le.ogrn; inn = [string]$le.inn; name = [string]$le.name; relations = @($le.relations) }
+    }
+
     # ЕФРСБ из карточки: в сообщениях ищем признаки банкротства и намерения.
     $fed = @{ bankruptcy = $false; intent = $false; procedure = ''; caseNumber = ''; date = '' }
     $hasFed = $false
@@ -338,6 +418,7 @@ function Get-CheckoCompanyCard {
         financials       = @{}
         tax              = @{ burden = 0; industryBurden = 0; vatShare = 0; avgSalary = 0; industrySalary = 0; regime = ''; lastReportYear = 0 }
         fedresurs        = $fed
+        linkedOrgs       = $linkedOrgs
         source           = 'ЧЕККО'
         partial          = $true
         hasFinancials    = $false
@@ -456,7 +537,7 @@ function Get-BankCheckupRegistry {
 function Merge-BankCheckupRegistry {
     param($Company, $Registry)
 
-    $out = @{ ok = $false; bankruptcy = $false; intent = $false; legalCases = 0; legalCasesSum = 0; enforcements = 0; enforcementsDebt = 0 }
+    $out = @{ ok = $false; bankruptcy = $false; intent = $false; legalCases = 0; legalCasesSum = 0; enforcements = 0; enforcementsDebt = 0; arbitration = $null }
     if ($null -eq $Company -or $null -eq $Registry) { return $out }
 
     $fed = Get-Prop $Company 'fedresurs'
@@ -517,11 +598,47 @@ function Merge-BankCheckupRegistry {
 
     $Company['hasFedresurs'] = $true
 
+    # Арбитражные дела: не только общее число, но и разбор по ролям (ответчик / истец).
+    # bank-checkup отдаёт items: number, date, court, role ('defendant'/'plaintiff'),
+    # claim, outcome, active, url. Сводка кладётся в $Company['legalCases'].
+    $arb = @{ checked = $false; source = 'bank-checkup'; total = 0; totalClaim = 0.0; defendantCount = 0; defendantSum = 0.0; defendantActive = 0; plaintiffCount = 0; plaintiffSum = 0.0; items = @() }
     $lc = Get-Prop $Registry 'legalCases'
     if ($null -ne $lc) {
-        $out.legalCases = [int](ConvertTo-NumberOrZero (Get-Prop $lc 'total'))
-        $out.legalCasesSum = ConvertTo-NumberOrZero (Get-Prop $lc 'totalClaim')
+        $arb.checked = $true
+        $arb.total = [int](ConvertTo-NumberOrZero (Get-Prop $lc 'total'))
+        $arb.totalClaim = ConvertTo-NumberOrZero (Get-Prop $lc 'totalClaim')
+        $out.legalCases = $arb.total
+        $out.legalCasesSum = $arb.totalClaim
+        $dCount = 0; $dSum = 0.0; $dActive = 0; $pCount = 0; $pSum = 0.0
+        $arbList = New-Object System.Collections.ArrayList
+        foreach ($it in (Get-PropList $lc 'items')) {
+            if ($null -eq $it) { continue }
+            $role = [string](Get-Prop $it 'role')
+            $claim = ConvertTo-NumberOrZero (Get-Prop $it 'claim')
+            $active = [bool](Get-Prop $it 'active')
+            if ($role -match '(?i)defend|ответч') { $dCount++; $dSum += $claim; if ($active) { $dActive++ } }
+            elseif ($role -match '(?i)plain|ист') { $pCount++; $pSum += $claim }
+            [void]$arbList.Add(@{
+                number  = [string](Get-Prop $it 'number')
+                date    = [string](Get-Prop $it 'date')
+                court   = [string](Get-Prop $it 'court')
+                role    = $role
+                claim   = [math]::Round($claim, 2)
+                outcome = [string](Get-Prop $it 'outcome')
+                active  = $active
+                url     = [string](Get-Prop $it 'url')
+            })
+        }
+        if ($arb.total -le 0 -and $arbList.Count -gt 0) { $arb.total = $arbList.Count }
+        $arb.defendantCount = $dCount
+        $arb.defendantSum = [math]::Round($dSum, 2)
+        $arb.defendantActive = $dActive
+        $arb.plaintiffCount = $pCount
+        $arb.plaintiffSum = [math]::Round($pSum, 2)
+        $arb.items = @($arbList.ToArray())
     }
+    $Company['legalCases'] = $arb
+    $out.arbitration = $arb
     $enf = Get-Prop $Registry 'enforcements'
     if ($null -ne $enf) {
         $out.enforcements = [int](ConvertTo-NumberOrZero (Get-Prop $enf 'total'))

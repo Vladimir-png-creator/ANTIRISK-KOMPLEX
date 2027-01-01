@@ -100,6 +100,8 @@ function New-Check {
     param([string]$Inn, [string]$RequestKey = '')
 
     Initialize-Store
+    # автоочистка журнала: записи старше срока хранения убираются при каждой новой проверке
+    [void](Remove-OldChecks)
     $store = Get-Checks
 
     # идемпотентность
@@ -141,6 +143,66 @@ function Update-Check {
     foreach ($k in $Changes.Keys) { $check[$k] = $Changes[$k] }
     Save-Check $check
     return $check
+}
+
+# ---------- очистка журнала проверок ----------
+
+# Срок хранения записей журнала (дней). По умолчанию 3; можно переопределить
+# в data/settings.json: storage.journalDays.
+$script:JournalRetentionDaysDefault = 3
+
+function Get-JournalRetentionDays {
+    $days = $script:JournalRetentionDaysDefault
+    try {
+        $s = Get-Settings
+        if ($null -ne $s -and $s.ContainsKey('storage') -and $null -ne $s.storage) {
+            $st = $s.storage
+            if ($st.ContainsKey('journalDays')) {
+                $n = 0
+                if ([int]::TryParse([string]$st['journalDays'], [ref]$n) -and $n -gt 0) { $days = $n }
+            }
+        }
+    } catch { }
+    return $days
+}
+
+# Автоочистка: удаляет из журнала проверки, начатые раньше чем $Days дней назад.
+# Сравнение по startedAt (UTC). Файлы отчётов в reports/ не затрагиваются.
+# Возвращает число удалённых записей.
+function Remove-OldChecks {
+    param([int]$Days = 0)
+    if ($Days -le 0) { $Days = Get-JournalRetentionDays }
+    $cutoff = (Get-Date).ToUniversalTime().AddDays(-$Days)
+    $store = Get-Checks
+    $items = @($store.items)
+    $kept = New-Object System.Collections.ArrayList
+    $removed = 0
+    foreach ($c in $items) {
+        if ($null -eq $c) { continue }
+        $ts = [string]$c.startedAt
+        $dto = [System.DateTimeOffset]::MinValue
+        $parsed = $false
+        if ($ts) {
+            $parsed = [System.DateTimeOffset]::TryParse($ts, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)
+        }
+        if ($parsed -and $dto.UtcDateTime -lt $cutoff) { $removed++; continue }
+        [void]$kept.Add($c)
+    }
+    if ($removed -gt 0) {
+        $store.items = @($kept.ToArray())
+        Save-Checks $store
+    }
+    return $removed
+}
+
+# Полная очистка журнала (кнопка «Очистить журнал»). Возвращает число удалённых записок.
+function Clear-Checks {
+    $store = Get-Checks
+    $n = 0
+    foreach ($c in @($store.items)) { if ($null -ne $c) { $n++ } }
+    $store.items = @()
+    Save-Checks $store
+    return $n
 }
 
 # ---------- факты ----------

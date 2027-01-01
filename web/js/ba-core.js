@@ -1463,7 +1463,7 @@ function parse(textPages, meta) {
   const blocks = splitBlocks(lines);
 
   for (const block of blocks) {
-    const op = parseBlock(block, ownAccount);
+    const op = parseBlock(block, ownAccount, header);
     if (op) ops.push(op);
   }
 
@@ -1562,7 +1562,23 @@ function splitBlocks(lines) {
   return blocks;
 }
 
-function parseBlock(block, ownAccount) {
+// Нормализация названия организации для сравнения «контрагент — сама компания»:
+// нижний регистр, без ОПФ и кавычек, только буквы/цифры.
+function normOrgName(s) {
+  return String(s || "").toLowerCase()
+    .replace(/[«»"'„“”]/g, " ")
+    .replace(/(?<![а-яёa-z])(общество с ограниченной ответственностью|акционерное общество|индивидуальный предприниматель|ооо|пао|зао|оао|ао|ип)(?![а-яёa-z])/g, " ")
+    .replace(/[^а-яёa-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function isSameOrgName(a, b) {
+  const na = normOrgName(a), nb = normOrgName(b);
+  if (!na || !nb) return false;
+  return na === nb || na.includes(nb) || nb.includes(na);
+}
+
+function parseBlock(block, ownAccount, header) {
   const date = block.date;
   const txt = block.lines.join("\n");
 
@@ -1586,27 +1602,25 @@ function parseBlock(block, ownAccount) {
     }
   }
 
-  // ИНН контрагента. Собственный ИНН владельца счёта идёт первым в блоке,
-  // затем (для исходящих) ИНН контрагента. Ищем ИНН после первой строки со счётом,
-  // который не является собственным. Также фильтруем по близости к названию юрлица.
-  // Сначала найдём владельца и его ИНН из шапки.
-  let ownerInn = null;
-  const ownerInnMatch = txt.match(/\b(\d{10}|\d{12})\b/);
-  if (ownerInnMatch) ownerInn = ownerInnMatch[1]; // первое число — обычно ИНН владельца
+  // ИНН контрагента. ИНН владельца счёта берём из шапки (header.clientInn),
+  // а не «первое число в блоке». Если ИНН контрагента в блоке не нашёлся —
+  // оставляем пусто (у физлиц ИНН обычно нет). Раньше здесь был fallback
+  // «взять последний ИНН» — из-за него физлица получали ИНН владельца счёта.
+  let ownerInn = (header && header.clientInn) ? String(header.clientInn) : null;
+  if (!ownerInn) {
+    const ownerInnMatch = txt.match(/\b(\d{10}|\d{12})\b/);
+    if (ownerInnMatch) ownerInn = ownerInnMatch[1];
+  }
 
   let inn = null;
   const allInns = [...txt.matchAll(/\b(\d{10}|\d{12})\b/g)].map((m) => m[1]);
-  // ИНН контрагента — то, что не равно ИНН владельца и не равно счёту,
-  // и желательно стоит рядом с названием ООО/АО/ИП.
+  // ИНН контрагента — то, что не равно ИНН владельца и не равно счёту.
   for (const cand of allInns) {
     if (cand === ownerInn) continue;
     if (cand === ownAccount) continue;
     if (/^(0{10}|0{12})$/.test(cand)) continue;
     inn = cand;
     break;
-  }
-  if (!inn && allInns.length) {
-    inn = allInns[allInns.length - 1]; // fallback: последний ИНН
   }
 
   // БИК и банк контрагента
@@ -1623,6 +1637,12 @@ function parseBlock(block, ownAccount) {
 
   // контрагент: название и ИНН
   const counterparty = extractCounterparty(txt, ownAccount, accounts[0] || null, direction, accounts, amt ? amt[1] : null);
+
+  // Перевод между своими счетами: контрагент — сама компания => её ИНН владельца.
+  // Для всех остальных без ИНН контрагента ИНН остаётся пустым.
+  if (!inn && ownerInn && isSameOrgName(counterparty.name, header && header.clientName)) {
+    inn = ownerInn;
+  }
 
   // назначение: текст после блока "БИК ..." или после счёта/суммы — грубо: весь остаток
   const paymentPurpose = extractPurpose(txt);

@@ -71,6 +71,17 @@ function Format-DateRu {
     try { return ([datetime]$Value).ToString('dd.MM.yyyy') } catch { return [string]$Value }
 }
 
+# Месяц 'YYYY-MM' -> 'январь 2026' (для помесячных таблиц выписки).
+function Format-MonthRu {
+    param([string]$Month)
+    $names = @('январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь')
+    if ($Month -match '^(\d{4})-(\d{2})$') {
+        $m = [int]$Matches[2]
+        if ($m -ge 1 -and $m -le 12) { return ($names[$m - 1] + ' ' + $Matches[1]) }
+    }
+    return $Month
+}
+
 function Get-Sha256 {
     param([string]$Text)
     $sha = [System.Security.Cryptography.SHA256]::Create()

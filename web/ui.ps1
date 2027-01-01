@@ -1,7 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 # CSS и общие элементы интерфейса (в стиле «АНТИРИСК ДЛЯ РАБОТЫ»).
 
-$script:AppVersion = '2.1.0'
+$script:AppVersion = '2.2.0'
 $script:UpdateRepo = 'Vladimir-png-creator/ANTIRISK-KOMPLEX'
 $script:UpdateApiUrl = 'https://api.github.com/repos/' + $script:UpdateRepo + '/releases/latest'
 $script:UpdateReleasesUrl = 'https://github.com/' + $script:UpdateRepo + '/releases'
@@ -43,7 +43,10 @@ button:hover,.btn:hover{background:#14406e}
 .btn-ghost:hover{background:#F5F8FC}
 .btn-orange{background:var(--brand-accent)}
 .btn-orange:hover{background:#1F73C4}
+.btn-danger{background:#9B2C2C}
+.btn-danger:hover{background:#7F2323}
 .btn-sm{padding:9px 18px;font-size:14px}
+.journal-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
 .update-btn{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;background:#2F4360;color:#fff;border:1px solid rgba(255,255,255,.28);padding:10px 18px;font-size:13px;font-weight:700;letter-spacing:.04em;border-radius:10px;cursor:pointer;font-family:inherit;transition:.15s;white-space:nowrap;text-transform:uppercase}
 .update-btn:hover{background:#3A5478;border-color:rgba(255,255,255,.45)}
 .update-btn.shutdown-btn{background:#7A3131;border-color:#B46868}

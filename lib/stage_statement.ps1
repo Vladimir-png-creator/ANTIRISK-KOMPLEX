@@ -24,23 +24,68 @@ function Get-StatementMetrics {
         if ($k -and -not $payers.ContainsKey($k)) { $payers[$k] = $true }
     }
 
-    # ---------- быстрые списания (в течение 2 рабочих дней) ----------
+    # ---------- быстрые списания (в течение 2 дней) ----------
+    # Раньше здесь был двойной цикл «все поступления × все списания» с разбором дат
+    # на каждой итерации: на выписке из ~4,5 тыс. операций это занимало минуты.
+    # Теперь суммы списаний группируются по датам, а окно [дата; +2 дня] один раз
+    # считается на каждую дату поступления. Для неотрицательных сумм результат
+    # совпадает с прежним: min(сумма поступления; сумма списаний в окне).
     $fastSum = 0.0
-    foreach ($o in $in) {
-        $inDate = ConvertTo-DateOrNull $o.date
-        $inAmt = [double]$o.amount
-        $taken = 0.0
-        foreach ($x in $out) {
-            if ($taken -ge $inAmt) { break }
-            $outDate = ConvertTo-DateOrNull $x.date
-            if ($null -eq $outDate -or $null -eq $inDate) { continue }
-            $diff = ($outDate - $inDate).TotalDays
-            if ($diff -lt 0 -or $diff -gt 2) { continue }
-            $taken += [double]$x.amount
+    $outByDate = @{}
+    $allOutNonNeg = $true
+    foreach ($x in $out) {
+        $xa = [double]$x.amount
+        if ($xa -lt 0) { $allOutNonNeg = $false; break }
+        $od = ConvertTo-DateOrNull $x.date
+        if ($null -eq $od) { continue }
+        $odk = $od.Ticks
+        if ($outByDate.ContainsKey($odk)) { $outByDate[$odk] = [double]$outByDate[$odk] + $xa }
+        else { $outByDate[$odk] = $xa }
+    }
+    if ($allOutNonNeg) {
+        $outDateTicks = @($outByDate.Keys | Sort-Object)
+        $windowSum = @{}
+        foreach ($o in $in) {
+            $inDate = ConvertTo-DateOrNull $o.date
+            if ($null -eq $inDate) { continue }
+            $inAmt = [double]$o.amount
+            if ($inAmt -le 0) { continue }
+            $ik = $inDate.Ticks
+            if (-not $windowSum.ContainsKey($ik)) {
+                $limit = $inDate.AddDays(2).Ticks
+                $s = 0.0
+                foreach ($dt in $outDateTicks) {
+                    if ($dt -lt $ik) { continue }
+                    if ($dt -gt $limit) { break }
+                    $s += [double]$outByDate[$dt]
+                }
+                $windowSum[$ik] = $s
+            }
+            $taken = [double]$windowSum[$ik]
+            if ($taken -gt 0) {
+                if ($taken -gt $inAmt) { $taken = $inAmt }
+                $fastSum += $taken
+            }
         }
-        if ($taken -gt 0) {
-            if ($taken -gt $inAmt) { $taken = $inAmt }
-            $fastSum += $taken
+    } else {
+        # Запасной путь для выписок с отрицательными суммами списаний (сторно):
+        # прежняя логика «набираем списания в окне до суммы поступления».
+        foreach ($o in $in) {
+            $inDate = ConvertTo-DateOrNull $o.date
+            $inAmt = [double]$o.amount
+            $taken = 0.0
+            foreach ($x in $out) {
+                if ($taken -ge $inAmt) { break }
+                $outDate = ConvertTo-DateOrNull $x.date
+                if ($null -eq $outDate -or $null -eq $inDate) { continue }
+                $diff = ($outDate - $inDate).TotalDays
+                if ($diff -lt 0 -or $diff -gt 2) { continue }
+                $taken += [double]$x.amount
+            }
+            if ($taken -gt 0) {
+                if ($taken -gt $inAmt) { $taken = $inAmt }
+                $fastSum += $taken
+            }
         }
     }
     $fastShare = 0.0
@@ -145,6 +190,7 @@ function Get-StatementMetrics {
 }
 
 # Очищенная выручка: кредитовый оборот минус неоперационные поступления.
+# Дополнительно строится помесячная разбивка поступлений (monthly).
 function Get-CleanRevenue {
     param($Statement, $Metrics)
 
@@ -155,6 +201,7 @@ function Get-CleanRevenue {
     $excludedCredit = 0.0
     $excludedReturn = 0.0
     $excludedOther = 0.0
+    $monthly = @{}
 
     foreach ($o in $ops) {
         if ($o.direction -ne 'in') { continue }
@@ -164,11 +211,31 @@ function Get-CleanRevenue {
         $isOwn = $false
         if ($null -ne (Get-Prop $o 'isOwn')) { $isOwn = [bool]$o.isOwn }
         $cp = [string]$o.counterparty
+        $isExcluded = $false
 
-        if ($isOwn -or $cp -match '(?i)собственн|себе|самому себе') { $excludedOwn += $amt; $excluded += $amt; continue }
-        if ($purpose -match '(?i)кредит|заём|заем|овердрафт|транш') { $excludedCredit += $amt; $excluded += $amt; continue }
-        if ($purpose -match '(?i)возврат') { $excludedReturn += $amt; $excluded += $amt; continue }
-        if ($purpose -match '(?i)проценты|дивиденд|штраф|неустойк|возмещение') { $excludedOther += $amt; $excluded += $amt; continue }
+        if ($isOwn -or $cp -match '(?i)собственн|себе|самому себе') { $excludedOwn += $amt; $excluded += $amt; $isExcluded = $true }
+        elseif ($purpose -match '(?i)кредит|заём|заем|овердрафт|транш') { $excludedCredit += $amt; $excluded += $amt; $isExcluded = $true }
+        elseif ($purpose -match '(?i)возврат') { $excludedReturn += $amt; $excluded += $amt; $isExcluded = $true }
+        elseif ($purpose -match '(?i)проценты|дивиденд|штраф|неустойк|возмещение') { $excludedOther += $amt; $excluded += $amt; $isExcluded = $true }
+
+        $dt = ConvertTo-DateOrNull $o.date
+        if ($null -ne $dt) {
+            $mk = $dt.ToString('yyyy-MM')
+            if (-not $monthly.ContainsKey($mk)) { $monthly[$mk] = @{ sumIn = 0.0; excluded = 0.0 } }
+            $monthly[$mk].sumIn += $amt
+            if ($isExcluded) { $monthly[$mk].excluded += $amt }
+        }
+    }
+
+    $monthlyList = @()
+    foreach ($mk in @($monthly.Keys | Sort-Object)) {
+        $m = $monthly[$mk]
+        $monthlyList += @{
+            month        = $mk
+            sumIn        = [math]::Round($m.sumIn, 2)
+            excluded     = [math]::Round($m.excluded, 2)
+            cleanRevenue = [math]::Round($m.sumIn - $m.excluded, 2)
+        }
     }
 
     $clean = $sumIn - $excluded
@@ -184,108 +251,298 @@ function Get-CleanRevenue {
         excludedOther    = [math]::Round($excludedOther, 2)
         excludedShare    = [math]::Round($share, 4)
         cleanRevenue     = [math]::Round($clean, 2)
+        monthly          = $monthlyList
         declaredRevenue  = 0.0
         declaredRevenueRaw = 0.0
         ratio            = 0.0
     }
 }
 
-# Кросс-проверка контрагентов по выписке: топ по объёму.
-function Get-CounterpartyCrossCheck {
-    param($Statement, [int]$Top = 10)
+# Реальная справка по контрагенту (юрлицо / ИП) по ИНН: карточка ЧЕККО
+# (кэш 24 ч, чтобы не тратить лимит ключа), при недоступности ЧЕККО — открытый
+# ЕГРЮЛ (только реквизиты и статус). Возвращает hashtable или $null.
+function Get-CounterpartyLiveInfo {
+    param([string]$Inn)
 
-    $ops = @($Statement.operations)
-    $byCp = @{}
-    foreach ($o in $ops) {
-        if ($o.direction -ne 'out') { continue }
-        $k = [string]$o.counterparty
-        if (-not $k) { continue }
-        if (-not $byCp.ContainsKey($k)) {
-            $byCp[$k] = @{ name = $k; inn = [string]$o.counterpartyInn; amount = 0.0; count = 0 }
-        }
-        $byCp[$k].amount += [double]$o.amount
-        $byCp[$k].count += 1
+    $inn = ($Inn -replace '\s', '').Trim()
+    if (-not (Test-InnChecksum $inn)) { return $null }
+
+    $cacheKey = 'counterparty:' + $inn
+    $cached = Get-Cached -Key $cacheKey -TtlSeconds 86400
+    if ($null -ne $cached) {
+        if ([bool](Get-Prop $cached 'found')) { return $cached }
+        return $null
     }
 
-    $sorted = @($byCp.Values | Sort-Object -Property amount -Descending)
+    $info = $null
+    if (Test-CheckoConfigured) {
+        try { $card = Get-CheckoCompanyCard -Inn $inn } catch { $card = $null }
+        if ($null -ne $card) { $info = ConvertFrom-CounterpartyCardInfo -Card $card -Inn $inn }
+    }
+    if ($null -eq $info) {
+        try { $live = Find-EgrulCompany -Inn $inn } catch { $live = $null }
+        if ($null -ne $live -and $live.status -eq 'ok' -and $null -ne $live.company) {
+            $co = $live.company
+            $term = [string](Get-Prop $co 'terminationDate')
+            $st = [string](Get-Prop $co 'status')
+            if ($term) { $st = 'LIQUIDATED' }
+            $info = @{
+                found        = $true
+                source       = 'ЕГРЮЛ'
+                inn          = $inn
+                name         = [string](Get-Prop $co 'shortName')
+                status       = $st
+                liquidation  = ($term -ne '' -or $st -eq 'LIQUIDATED' -or $st -eq 'LIQUIDATING')
+                bankruptcy   = $false
+                intent       = $false
+                invalid      = $false
+                addressMass  = 0
+                massDirector = 0
+                massFounder  = 0
+            }
+        }
+    }
+    if ($null -ne $info) { Set-Cached -Key $cacheKey -Value $info }
+    return $info
+}
+
+# Карточка ЧЕККО (структура платформы) -> компактные сведения для кросс-проверки,
+# статусов связанных компаний и т.п.
+function ConvertFrom-CounterpartyCardInfo {
+    param($Card, [string]$Inn)
+
+    $fr = Get-Prop $Card 'fedresurs'
+    $bk = $false; $it = $false
+    if ($null -ne $fr) { $bk = [bool](Get-Prop $fr 'bankruptcy'); $it = [bool](Get-Prop $fr 'intent') }
+    $hasInvalid = $false
+    $inv = Get-Prop $Card 'invalidEntries'
+    if ($null -ne $inv) {
+        foreach ($x in @($inv)) { if ($null -ne $x -and [string]$x -ne '') { $hasInvalid = $true; break } }
+    }
+    return @{
+        found        = $true
+        source       = 'ЧЕККО'
+        inn          = $Inn
+        name         = [string](Get-Prop $Card 'shortName')
+        status       = [string](Get-Prop $Card 'status')
+        liquidation  = [bool](Get-Prop $Card 'liquidation')
+        bankruptcy   = $bk
+        intent       = $it
+        invalid      = $hasInvalid
+        addressMass  = [int](Get-Prop $Card 'addressMass')
+        massDirector = [int](Get-Prop $Card 'massDirector')
+        massFounder  = [int](Get-Prop $Card 'massFounder')
+    }
+}
+
+# Живые сведения по организации по ОГРН (карточка ЧЕККО, кэш 24 ч) —
+# для статусов связанных компаний группы. Возвращает hashtable или $null.
+function Get-CompanyLiveInfoByOgrn {
+    param([string]$Ogrn)
+
+    $ogrn = ([string]$Ogrn -replace '\s', '').Trim()
+    if ($ogrn -notmatch '^\d{13}$' -and $ogrn -notmatch '^\d{15}$') { return $null }
+
+    $cacheKey = 'counterparty-ogrn:' + $ogrn
+    $cached = Get-Cached -Key $cacheKey -TtlSeconds 86400
+    if ($null -ne $cached) {
+        if ([bool](Get-Prop $cached 'found')) { return $cached }
+        return $null
+    }
+
+    $info = $null
+    if (Test-CheckoConfigured) {
+        try { $card = Get-CheckoCompanyCard -Ogrn $ogrn } catch { $card = $null }
+        if ($null -ne $card) {
+            $info = ConvertFrom-CounterpartyCardInfo -Card $card -Inn ([string](Get-Prop $card 'inn'))
+            $info['ogrn'] = $ogrn
+        }
+    }
+    if ($null -ne $info) { Set-Cached -Key $cacheKey -Value $info }
+    return $info
+}
+
+# Связанные компании (группа): организации из связей руководителя и учредителей
+# (subject.linkedOrgs, собраны из карточки при проверке организации). При -Live
+# статусы уточняются по ЧЕККО (кэш 24 ч). Возвращает массив записей.
+function Get-GroupCompanies {
+    param($Company, [switch]$Live)
+
+    $list = @()
+    if ($null -ne $Company) {
+        $lo = Get-Prop $Company 'linkedOrgs'
+        if ($null -ne $lo) { $list = @($lo) }
+    }
     $result = @()
-    $i = 0
-    foreach ($c in $sorted) {
-        if ($i -ge $Top) { break }
-        $demo = $null
-        if ($c.inn) { $demo = Get-DemoCompany $c.inn }
-        $flags = @()
-        $riskScore = 0
-        if ($null -ne $demo) {
-            if ($demo.liquidation) { $flags += 'ликвидация'; $riskScore += 40 }
-            if ($demo.fedresurs.bankruptcy) { $flags += 'банкротство'; $riskScore += 40 }
-            if ($demo.massDirector -gt 3) { $flags += 'массовый директор'; $riskScore += 15 }
-            if ($demo.addressMass -gt 10) { $flags += 'массовый адрес'; $riskScore += 15 }
-            if ([double]$demo.tax.burden -lt [double]$demo.tax.industryBurden * 0.5) { $flags += 'низкая налоговая нагрузка'; $riskScore += 20 }
-        } else {
-            $flags += 'нет данных проверки'
+    foreach ($o in $list) {
+        if ($null -eq $o) { continue }
+        $ogrn = [string](Get-Prop $o 'ogrn')
+        $inn = [string](Get-Prop $o 'inn')
+        $name = [string](Get-Prop $o 'name')
+        $rels = @()
+        $rv = Get-Prop $o 'relations'
+        if ($null -ne $rv) { $rels = @($rv) }
+        if (-not $ogrn -and -not $inn) { continue }
+
+        $status = ''
+        $statusText = 'не проверялся'
+        $checked = $false
+        if ($Live) {
+            $info = $null
+            if ($ogrn) { $info = Get-CompanyLiveInfoByOgrn -Ogrn $ogrn }
+            elseif ($inn -and (Test-InnChecksum $inn)) { $info = Get-CounterpartyLiveInfo -Inn $inn }
+            if ($null -ne $info) {
+                $checked = $true
+                $status = [string]$info['status']
+                if (-not $inn) { $inn = [string]$info['inn'] }
+                if (-not $name) { $name = [string]$info['name'] }
+                $statusText = 'действующая'
+                if ($status -eq 'LIQUIDATING') { $statusText = 'в стадии ликвидации' }
+                elseif ($status -eq 'LIQUIDATED') { $statusText = 'прекратила деятельность' }
+                if ($info['bankruptcy']) { $statusText = $statusText + '; банкротство' }
+                if ($info['invalid']) { $statusText = $statusText + '; недостоверные сведения ЕГРЮЛ' }
+            } else {
+                $statusText = 'нет данных источника'
+            }
         }
-        $result += @{
-            name      = $c.name
-            inn       = $c.inn
-            amount    = [math]::Round($c.amount, 2)
-            count     = $c.count
-            flags     = $flags
-            riskScore = $riskScore
-            known     = ($null -ne $demo)
-        }
-        $i++
+        $result += @{ ogrn = $ogrn; inn = $inn; name = $name; relations = @($rels); status = $status; statusText = $statusText; checked = $checked }
     }
     return $result
 }
 
-# Возможные бенефициары: крупные платежи физлицам, компании с тем же директором,
-# круговые платежи.
-function Find-Beneficiaries {
-    param($Statement, $Company)
+# Оценка риска одного контрагента выписки (используется в обеих выборках ТОП-5).
+# Для юрлиц / ИП с валидным ИНН — реальная проверка (Get-CounterpartyLiveInfo),
+# с указанием уровня риска; для физлиц и записей без ИНН — «не проверялся».
+# -Live:$false (автотесты) — без внешних запросов.
+function Get-CounterpartyRisk {
+    param([string]$Name, [string]$Inn, [double]$Amount, [int]$Count, [switch]$Live)
 
-    $ops = @($Statement.operations)
-    $sumOut = 0.0
-    foreach ($o in $ops) { if ($o.direction -eq 'out') { $sumOut += [double]$o.amount } }
+    $inn = ([string]$Inn -replace '\s', '').Trim()
+    $flags = @()
+    $riskScore = 0
+    $riskLevel = 'unknown'
+    $riskText = ''
+    $checked = $false
 
-    $candidates = @()
+    $innOk = ($inn -ne '') -and (Test-InnChecksum $inn)
+    if (-not $innOk) {
+        if ($inn -ne '') { $riskText = 'Не проверялся: некорректный ИНН' }
+        else { $riskText = 'Не проверялся: нет ИНН' }
+    } else {
+        $info = $null
+        if ($Live) { $info = Get-CounterpartyLiveInfo -Inn $inn }
+        if ($null -eq $info) {
+            $riskText = 'Не проверялся: нет данных источника'
+        } else {
+            $checked = $true
+            $high = $false
+            if ($info['liquidation'] -or $info['status'] -eq 'LIQUIDATED' -or $info['status'] -eq 'LIQUIDATING') {
+                $flags += 'ликвидация / прекращение деятельности'; $riskScore += 40; $high = $true
+            }
+            if ($info['bankruptcy']) { $flags += 'банкротство'; $riskScore += 40; $high = $true }
+            if ($info['intent']) { $flags += 'намерение о банкротстве'; $riskScore += 10 }
+            if ($info['invalid']) { $flags += 'недостоверные сведения ЕГРЮЛ'; $riskScore += 20 }
+            if ([int]$info['addressMass'] -gt 10) { $flags += 'массовый адрес'; $riskScore += 15 }
+            if ([int]$info['massDirector'] -gt 3) { $flags += 'массовый руководитель'; $riskScore += 15 }
+            if ([int]$info['massFounder'] -gt 0) { $flags += 'массовый учредитель'; $riskScore += 15 }
 
-    # 1. Крупные платежи физлицам (по назначению «физлицо», «выдача займа физлицу» и т.п.)
-    foreach ($o in $ops) {
-        if ($o.direction -ne 'out') { continue }
-        $purpose = [string]$o.purpose
-        $cp = [string]$o.counterparty
-        if ($purpose -match '(?i)физлиц|физическому лицу|заём|заем физическому|материальная помощь|дивиденды') {
-            $amt = [double]$o.amount
-            $share = 0.0
-            if ($sumOut -gt 0) { $share = $amt / $sumOut }
-            if ($share -ge 0.05) {
-                $candidates += @{ kind = 'payment'; name = $cp; amount = $amt; share = [math]::Round($share, 4); reason = 'крупный платёж в пользу физлица' }
+            if ($flags.Count -eq 0) {
+                $riskLevel = 'low'
+                $riskText = 'Низкий риск: проверен, признаков не выявлено'
+            } elseif ($high) {
+                $riskLevel = 'high'
+                $riskText = 'Высокий риск: ' + ($flags -join '; ')
+            } else {
+                $riskLevel = 'medium'
+                $riskText = 'Средний риск: ' + ($flags -join '; ')
             }
         }
     }
 
-    # 2. Компании с тем же директором (граф связей)
-    if ($null -ne $Company -and $Company.director.fio) {
-        $sameDir = @()
-        if ($Company.massDirector -gt 1) {
-            $sameDir += ("совпадение руководителя: " + $Company.director.fio + " (руководит " + $Company.massDirector + " организациями)")
+    return @{
+        name      = $Name
+        inn       = $inn
+        amount    = [math]::Round($Amount, 2)
+        count     = $Count
+        flags     = $flags
+        riskScore = $riskScore
+        riskLevel = $riskLevel
+        riskText  = $riskText
+        checked   = $checked
+        known     = $checked
+    }
+}
+
+# Кросс-проверка контрагентов по выписке:
+#   incoming — ТОП-5 по сумме поступлений (по плательщикам);
+#   outgoing — ТОП-5 по сумме списаний (по получателям).
+# Возвращает @{ incoming = @(...); outgoing = @(...) }.
+function Get-CounterpartyCrossCheck {
+    param($Statement, [int]$Top = 5, [switch]$Live)
+
+    $ops = @($Statement.operations)
+    $result = @{ incoming = @(); outgoing = @() }
+    foreach ($dir in @('in', 'out')) {
+        $byCp = @{}
+        foreach ($o in $ops) {
+            if ($o.direction -ne $dir) { continue }
+            $k = [string]$o.counterparty
+            if (-not $k) { continue }
+            if (-not $byCp.ContainsKey($k)) {
+                $byCp[$k] = @{ name = $k; inn = [string]$o.counterpartyInn; amount = 0.0; count = 0 }
+            }
+            if (-not $byCp[$k].inn -and $o.counterpartyInn) { $byCp[$k].inn = [string]$o.counterpartyInn }
+            $byCp[$k].amount += [double]$o.amount
+            $byCp[$k].count += 1
         }
-        foreach ($d in $sameDir) {
-            $candidates += @{ kind = 'link'; name = $Company.director.fio; amount = 0; share = 0; reason = $d }
+
+        # Сортировка по сумме убыванию. У Hashtable свойство-ключ через Sort-Object
+        # -Property разрешается ненадёжно (прежний ТОП-10 шёл без сортировки),
+        # поэтому сортируем по вычисляемому выражению.
+        $sorted = @($byCp.Values | Sort-Object -Property @{ Expression = { [double]$_.amount }; Descending = $true })
+        $list = @()
+        $i = 0
+        foreach ($c in $sorted) {
+            if ($i -ge $Top) { break }
+            $list += (Get-CounterpartyRisk -Name $c.name -Inn $c.inn -Amount $c.amount -Count $c.count -Live:$Live)
+            $i++
         }
+        if ($dir -eq 'in') { $result['incoming'] = $list } else { $result['outgoing'] = $list }
+    }
+    return $result
+}
+
+# Возможные бенефициары: учредители — физические лица из карточки организации
+# (ЕГРЮЛ / ЧЕККО). Учредители-юрлица в кандидаты не попадают; руководитель
+# сам по себе кандидатом не считается. Сортировка — по доле в уставном
+# капитале по убыванию. $Statement оставлен в сигнатуре для совместимости.
+function Find-Beneficiaries {
+    param($Statement = $null, $Company = $null)
+
+    $founders = @()
+    if ($null -ne $Company) {
+        $fl = Get-Prop $Company 'founders'
+        if ($null -ne $fl) { $founders = @($fl) }
     }
 
-    # 3. Круговые платежи: контрагент из выписки платит обратно (в демо — по маске имени)
-    foreach ($o in $ops) {
-        if ($o.direction -ne 'in') { continue }
-        $cp = [string]$o.counterparty
-        if ($cp -match '(?i)вывод|транзит-вывод') {
-            $candidates += @{ kind = 'circular'; name = $cp; amount = [double]$o.amount; share = 0; reason = 'признак круговых платежей' }
-        }
+    $candidates = @()
+    foreach ($f in $founders) {
+        if ($null -eq $f) { continue }
+        $ftype = [string](Get-Prop $f 'type')
+        if ($ftype -and $ftype -ne 'person') { continue }
+        $fio = [string](Get-Prop $f 'fio')
+        if (-not $fio) { continue }
+        $inn = [string](Get-Prop $f 'inn')
+        $share = 0.0
+        $sv = Get-Prop $f 'share'
+        if ($null -ne $sv) { try { $share = [double]$sv } catch { $share = 0.0 } }
+        $reason = 'учредитель (доля не указана)'
+        if ($share -gt 0) { $reason = 'учредитель, доля в уставном капитале ' + $share.ToString('0.##') + '%' }
+        $candidates += @{ kind = 'founder'; name = $fio; inn = $inn; amount = 0; share = $share; reason = $reason }
     }
 
-    return $candidates
+    $sorted = @($candidates | Sort-Object -Property @{ Expression = { [double]$_.share }; Descending = $true })
+    return $sorted
 }
 
 # ---------- сборка этапа 3 ----------
@@ -310,8 +567,9 @@ function Invoke-StageStatement {
 
     $metrics = Get-StatementMetrics -Statement $Statement
     $clean = Get-CleanRevenue -Statement $Statement -Metrics $metrics
-    $cross = Get-CounterpartyCrossCheck -Statement $Statement
-    $bene = Find-Beneficiaries -Statement $Statement -Company (Get-DemoCompany $Check.inn)
+    $liveCross = ($Options.ContainsKey('liveCrossCheck') -and [bool]$Options['liveCrossCheck'])
+    $cross = Get-CounterpartyCrossCheck -Statement $Statement -Live:$liveCross
+    $bene = @(Find-Beneficiaries -Statement $Statement -Company $company)
 
     # сверка с официальной отчётностью
     $declared = 0.0

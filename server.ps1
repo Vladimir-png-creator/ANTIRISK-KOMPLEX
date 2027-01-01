@@ -31,6 +31,8 @@ Set-Location $script:AppRoot
 . (Join-Path $script:AppRoot 'web/pages.ps1')
 
 Initialize-Store
+# автоочистка журнала при запуске: записи старше срока хранения удаляются
+try { [void](Remove-OldChecks) } catch { }
 
 # ---------- шаг «Уточнение данных»: незавершённые проверки ----------
 # Пока пользователь не ввёл даты рождения руководителя/учредителей, состояние
@@ -62,14 +64,37 @@ function Remove-PendingCheck {
     if ($Token -and $script:PendingChecks.ContainsKey($Token)) { $script:PendingChecks.Remove($Token) }
 }
 
-$listener = New-Object System.Net.HttpListener
-$prefix = "http://localhost:$Port/"
-$listener.Prefixes.Add($prefix)
-$listener.Start()
+# Автоподбор свободного порта: если 8090 занят (например, запущен «Анализ
+# банковской выписки» со своим сервером на 8090), пробуем следующие порты
+# 8091, 8092, … до 8109 и запускаемся на первом свободном.
+$requestedPort = $Port
+$listener = $null
+$portError = $null
+for ($cand = $Port; $cand -lt ($Port + 20); $cand++) {
+    $tryListener = New-Object System.Net.HttpListener
+    $tryListener.Prefixes.Add("http://localhost:$cand/")
+    try {
+        $tryListener.Start()
+        $listener = $tryListener
+        $Port = $cand
+        break
+    }
+    catch {
+        $portError = $_.Exception.Message
+        try { $tryListener.Close() } catch { }
+    }
+}
+if ($null -eq $listener) {
+    throw ('Не удалось запустить сервер: порты ' + $requestedPort + '–' + ($requestedPort + 19) + ' заняты. ' + $portError)
+}
 
+$prefix = "http://localhost:$Port/"
 $url = $prefix
 Write-Host ""
 Write-Host "  АНТИРИСК — веб-визард запущен" -ForegroundColor Cyan
+if ($Port -ne $requestedPort) {
+    Write-Host ("  Порт $requestedPort занят — используется $Port") -ForegroundColor Yellow
+}
 Write-Host "  Откройте в браузере: $url" -ForegroundColor Green
 Write-Host "  Завершить работу — кнопка «Завершить работу» на стартовой странице или Ctrl+C" -ForegroundColor DarkGray
 Write-Host ""
@@ -279,6 +304,7 @@ try {
                     }
 
                     $opts = @{}
+                    $opts['liveCrossCheck'] = $true
                     if ($null -ne $preResolved -and $preResolved -is [System.Collections.IDictionary]) { $opts['preResolved'] = $preResolved }
                     $r = Invoke-FullCheck -Inn $inn -WithStatement $withStmt -StatementObject $stmtObject -Options $opts
                     if (-not $r.ok) {
@@ -318,6 +344,7 @@ try {
                 }
                 Remove-PendingCheck -Token $token
                 $opts = @{}
+                $opts['liveCrossCheck'] = $true
                 if ($pending.resolved -is [System.Collections.IDictionary]) { $opts['preResolved'] = $pending.resolved }
                 if ($birthDates.Count -gt 0) { $opts['birthDates'] = $birthDates }
                 $r = Invoke-FullCheck -Inn $inn -WithStatement ($null -ne $pending.statement) -StatementObject $pending.statement -Options $opts
@@ -340,6 +367,7 @@ try {
                     continue
                 }
                 $opts = @{}
+                $opts['liveCrossCheck'] = $true
                 if ($null -ne $bd -and $pkey) {
                     $opts['birthDates'] = @{}
                     $opts['birthDates'][$pkey] = $bd.ToString('yyyy-MM-dd')
@@ -409,7 +437,23 @@ try {
             }
 
             if ($path -eq '/history' -and $method -eq 'GET') {
-                Send-Response -Context $context -Body (Build-HistoryPage)
+                $notice = ''
+                $q = ConvertFrom-UrlEncoded ($request.Url.Query.TrimStart('?'))
+                $cl = 0
+                if ($q.ContainsKey('cleared') -and [int]::TryParse([string]$q['cleared'], [ref]$cl)) {
+                    $notice = ('Журнал очищен: удалено записей — ' + $cl + '.')
+                }
+                Send-Response -Context $context -Body (Build-HistoryPage -Notice $notice)
+                continue
+            }
+
+            if ($path -eq '/history/clear' -and $method -eq 'POST') {
+                if (-not (Test-SameOriginRequest -Request $request -Port $Port)) {
+                    Send-Response -Context $context -Body (Build-ErrorPage 'Запрос отклонён: недопустимый источник.') -Status 403
+                    continue
+                }
+                $removedCount = Clear-Checks
+                Send-Redirect -Context $context -Location ('/history?cleared=' + $removedCount)
                 continue
             }
 

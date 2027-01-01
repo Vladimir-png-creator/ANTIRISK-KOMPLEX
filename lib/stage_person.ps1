@@ -7,6 +7,38 @@ function Get-PersonId {
     return ("P:" + (Get-Sha256 $Fio).Substring(0, 12))
 }
 
+# IP-08: участие в судебных спорах как ответчик.
+# Данные о судах физлица есть только в демо-наборе (courts: count, amount);
+# bank-checkup по физлицу (subjectKind=person) арбитраж не возвращает,
+# поэтому без данных статус — «не проверено», а не «споров не выявлено».
+function Get-PersonCourtIndicator {
+    param($DemoPerson)
+
+    $checked = $false
+    $cnt = 0
+    $amt = 0.0
+    if ($null -ne $DemoPerson) {
+        $crt = Get-Prop $DemoPerson 'courts'
+        if ($null -ne $crt) {
+            $checked = $true
+            $cnt = [int](ConvertTo-NumberOrZero (Get-Prop $crt 'count'))
+            $amt = ConvertTo-NumberOrZero (Get-Prop $crt 'amount')
+        }
+    }
+
+    if ($checked) {
+        $fired = ($cnt -gt 0)
+        $fact = 'споров не выявлено'
+        if ($fired) { $fact = 'в качестве ответчика: ' + $cnt + ' дел на сумму ' + (Format-Num $amt 0) + ' ₽' }
+        return (New-IndicatorResult -Code 'IP-08' -Title 'Участие в судебных спорах как ответчик' -P 0.15 -Conf 0.4 `
+                -Threshold 'сумма требований свыше 10% дохода' -Source 'Арбитраж / суды' `
+                -FactText $fact -Status (Get-FireStatus $fired))
+    }
+    return (New-IndicatorResult -Code 'IP-08' -Title 'Участие в судебных спорах как ответчик' -P 0.15 -Conf 0.4 `
+            -Threshold 'сумма требований свыше 10% дохода' -Source 'Арбитраж / суды' `
+            -Status 'notChecked' -Note 'Нет данных об арбитраже по физлицу: источник не возвращает сведения')
+}
+
 # Проверка одного лица. $PersonInput: @{ fio; inn; birthDate; role; share; personId }
 function Invoke-PersonCheck {
     param(
@@ -155,8 +187,7 @@ function Invoke-PersonCheck {
         -Threshold 'более 5 лиц по адресу' -Source 'Открытые данные' -FactText 'признак не выявлен' -Status 'clean'
     $indicators += New-IndicatorResult -Code 'IP-07' -Title 'Недействительный паспорт' -P 0.20 -Conf 0.4 `
         -Threshold 'признак недействительности документа' -Source 'Открытые сервисы' -FactText 'документ действителен' -Status 'clean'
-    $indicators += New-IndicatorResult -Code 'IP-08' -Title 'Участие в судебных спорах как ответчик' -P 0.15 -Conf 0.4 `
-        -Threshold 'сумма требований свыше 10% дохода' -Source 'Арбитраж / суды' -FactText 'споров не выявлено' -Status 'clean'
+    $indicators += Get-PersonCourtIndicator -DemoPerson $demoPerson
     $indicators += New-IndicatorResult -Code 'IP-10' -Title 'Родственные связи с руководителями группы' -P 0.10 -Conf 0.4 `
         -Threshold 'брак, родители, дети, братья, сёстры' -Source 'Граф связей' -FactText 'родственных связей не выявлено' -Status 'clean'
     $indicators += New-IndicatorResult -Code 'IP-11' -Title 'Ранее исключена компания под управлением' -P 0.15 -Conf 0.4 `

@@ -155,6 +155,87 @@ function Build-ReportHtml {
         }
     }
 
+    # возможные бенефициары (учредители-физлица из карточки организации)
+    # для записей журнала, сохранённых до появления verdict.beneficiaries, список строится по founders
+    $beneListR = Get-Prop $Verdict 'beneficiaries'
+    if ($null -eq $beneListR) { $beneListR = @(Find-Beneficiaries -Statement $null -Company $subject) }
+    $beneRowsR = ''
+    $beneCountR = 0
+    foreach ($b in @($beneListR)) {
+        if ($null -eq $b) { continue }
+        $bname = [string](Get-Prop $b 'name')
+        if (-not $bname) { continue }
+        $beneCountR++
+        $beneRowsR += ('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded $bname), (Get-HtmlEncoded ([string](Get-Prop $b 'inn'))), (Get-HtmlEncoded ([string](Get-Prop $b 'reason'))))
+    }
+    if ($beneCountR -gt 0) {
+        [void]$sb.AppendLine('<h3>Возможные бенефициары</h3><table><tr><th>Кандидат</th><th style="width:22%">ИНН</th><th style="width:40%">Основание</th></tr>')
+        [void]$sb.AppendLine($beneRowsR)
+        [void]$sb.AppendLine('</table>')
+        [void]$sb.AppendLine('<div class="note">Определяются из учредителей организации (физические лица) по данным карточки ЕГРЮЛ / ЧЕККО; доля — в уставном капитале.</div>')
+    }
+
+    # связанные компании (группа): тот же руководитель / учредители
+    $grpListR = Get-Prop $Verdict 'groupCompanies'
+    if ($null -eq $grpListR) { $grpListR = @(Get-GroupCompanies -Company $subject) }
+    $grpRowsR = ''
+    $grpCountR = 0
+    foreach ($g in @($grpListR)) {
+        if ($null -eq $g) { continue }
+        $gname = [string](Get-Prop $g 'name')
+        $ginn = [string](Get-Prop $g 'inn')
+        $gogrn = [string](Get-Prop $g 'ogrn')
+        if (-not $gname) { $gname = $ginn }
+        if (-not $gname) { $gname = $gogrn }
+        if (-not $gname) { continue }
+        $grpCountR++
+        $grels = @()
+        $grv = Get-Prop $g 'relations'
+        if ($null -ne $grv) { $grels = @($grv) }
+        $gstatus = [string](Get-Prop $g 'statusText')
+        if (-not $gstatus) { $gstatus = '—' }
+        $grpRowsR += ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f (Get-HtmlEncoded $gname), (Get-HtmlEncoded $ginn), (Get-HtmlEncoded ($grels -join '; ')), (Get-HtmlEncoded $gstatus))
+    }
+    if ($grpCountR -gt 0) {
+        [void]$sb.AppendLine('<h3>Связанные компании (группа)</h3><table><tr><th>Компания</th><th style="width:14%">ИНН</th><th style="width:36%">Связь</th><th style="width:18%">Статус</th></tr>')
+        [void]$sb.AppendLine($grpRowsR)
+        [void]$sb.AppendLine('</table>')
+        [void]$sb.AppendLine('<div class="note">Организации, связанные с проверяемой через её руководителя и учредителей (данные карточки ЕГРЮЛ / ЧЕККО); статусы уточняются по ЧЕККО.</div>')
+    }
+
+    # судебные споры (арбитраж): данные bank-checkup
+    $arbR = Get-Prop $subject 'arbitration'
+    if ($null -ne $arbR -and [bool](Get-Prop $arbR 'checked')) {
+        $arbRowsR = ''
+        $arbShownR = 0
+        foreach ($c in (ConvertTo-List (Get-Prop $arbR 'items'))) {
+            if ($null -eq $c) { continue }
+            $arbShownR++
+            $cnum = [string](Get-Prop $c 'number')
+            $curl = [string](Get-Prop $c 'url')
+            $crole = [string](Get-Prop $c 'role')
+            $roleTxt = $crole
+            if ($crole -match '(?i)defend|ответч') { $roleTxt = 'ответчик' }
+            elseif ($crole -match '(?i)plain|ист') { $roleTxt = 'истец' }
+            $numCell = Get-HtmlEncoded $cnum
+            if ($curl) { $numCell = '<a href="' + (Get-HtmlEncoded $curl) + '">' + (Get-HtmlEncoded $cnum) + '</a>' }
+            $arbRowsR += ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td></tr>' -f $numCell, (Get-HtmlEncoded (Format-DateRu ([string](Get-Prop $c 'date')))), (Get-HtmlEncoded ([string](Get-Prop $c 'court'))), (Get-HtmlEncoded $roleTxt), (Format-Money ([double](Get-Prop $c 'claim'))), (Get-HtmlEncoded ([string](Get-Prop $c 'outcome'))))
+        }
+        if ($arbShownR -gt 0) {
+            $defCntArb = [int](Get-Prop $arbR 'defendantCount')
+            $defSumArb = [double](Get-Prop $arbR 'defendantSum')
+            $defActArb = [int](Get-Prop $arbR 'defendantActive')
+            $plCntArb = [int](Get-Prop $arbR 'plaintiffCount')
+            $arbSummary = 'Всего дел: ' + [int](Get-Prop $arbR 'total') + '; в качестве ответчика: ' + $defCntArb + ' на сумму ' + (Format-Money $defSumArb) + ' (в производстве: ' + $defActArb + '); в качестве истца: ' + $plCntArb + '.'
+            [void]$sb.AppendLine('<h3>Судебные споры (арбитраж)</h3>')
+            [void]$sb.AppendLine(('<div class="note">{0}</div>' -f (Get-HtmlEncoded $arbSummary)))
+            [void]$sb.AppendLine('<table><tr><th>Дело</th><th style="width:10%">Дата</th><th style="width:22%">Суд</th><th style="width:10%">Роль</th><th style="width:16%">Сумма требований</th><th>Результат</th></tr>')
+            [void]$sb.AppendLine($arbRowsR)
+            [void]$sb.AppendLine('</table>')
+            [void]$sb.AppendLine('<div class="note">Источник: bank-checkup (картотека арбитражных дел).</div>')
+        }
+    }
+
     # связанные лица
     if ($Verdict.persons.Count -gt 0) {
         [void]$sb.AppendLine('<h3>Связанные физические лица</h3><table><tr><th>ФИО</th><th style="width:14%">Роль</th><th style="width:14%">Дата рождения</th><th style="width:12%">Зона</th><th style="width:14%">Балл</th></tr>')
@@ -248,19 +329,48 @@ function Build-ReportHtml {
         [void]$sb.AppendLine(('<tr><td>Концентрация на крупнейшем контрагенте</td><td>{0}%</td></tr>' -f [math]::Round($st.metrics.concentration*100,1)))
         [void]$sb.AppendLine('</table>')
 
-        if ($st.crossCheck.Count -gt 0) {
-            [void]$sb.AppendLine('<h3>Кросс-проверка контрагентов по рискам</h3><table><tr><th>Контрагент</th><th style="width:18%">Сумма</th><th style="width:22%">Признаки</th></tr>')
-            foreach ($c in $st.crossCheck) {
-                [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded $c.name), (Format-MoneyShort $c.amount), (Get-HtmlEncoded ($c.flags -join ', '))))
+        # помесячная очищенная выручка (в старых записях журнала поля нет — блок не выводится)
+        $monthlyList = ConvertTo-List (Get-Prop $st.cleanRevenue 'monthly')
+        if ($monthlyList.Count -gt 0) {
+            [void]$sb.AppendLine('<h3>Очищенная выручка поступлений по месяцам</h3><table><tr><th>Месяц</th><th style="width:22%">Поступления</th><th style="width:18%">Исключено</th><th style="width:22%">Очищенная выручка</th></tr>')
+            foreach ($m in $monthlyList) {
+                if ($null -eq $m) { continue }
+                [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td><b>{3}</b></td></tr>' -f (Get-HtmlEncoded (Format-MonthRu ([string]$m.month))), (Format-Money $m.sumIn), (Format-Money $m.excluded), (Format-Money $m.cleanRevenue)))
             }
             [void]$sb.AppendLine('</table>')
         }
-        if ($st.beneficiaries.Count -gt 0) {
-            [void]$sb.AppendLine('<h3>Возможные бенефициары</h3><table><tr><th>Кандидат</th><th>Основание</th></tr>')
-            foreach ($b in $st.beneficiaries) {
-                [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td></tr>' -f (Get-HtmlEncoded $b.name), (Get-HtmlEncoded $b.reason)))
+
+        # кросс-проверка: новый формат @{incoming; outgoing}; старые записи журнала — массив
+        $cc = $st.crossCheck
+        $ccIn = Get-Prop $cc 'incoming'
+        $ccOut = Get-Prop $cc 'outgoing'
+        $ccLegacy = ($null -eq $ccIn -and $null -eq $ccOut)
+        if ($ccLegacy) { $ccOut = $cc }
+        # ConvertTo-List возвращает массив одним объектом (,@()), поэтому не через
+        # конвейер с Where-Object (иначе $ccInList станет вложенным массивом).
+        $ccInList = @()
+        foreach ($x in (ConvertTo-List $ccIn)) { if ($null -ne $x) { $ccInList += $x } }
+        $ccOutList = @()
+        foreach ($x in (ConvertTo-List $ccOut)) { if ($null -ne $x) { $ccOutList += $x } }
+        if ($ccInList.Count -gt 0 -or $ccOutList.Count -gt 0) {
+            [void]$sb.AppendLine('<h3>Кросс-проверка контрагентов по рискам</h3>')
+            $ccSections = @()
+            if ($ccLegacy) { $ccSections += @{ title = ''; list = $ccOutList } }
+            else {
+                $ccSections += @{ title = 'ТОП-5 поступлений'; list = $ccInList }
+                $ccSections += @{ title = 'ТОП-5 списаний'; list = $ccOutList }
             }
-            [void]$sb.AppendLine('</table>')
+            foreach ($sec in $ccSections) {
+                if (@($sec.list).Count -eq 0) { continue }
+                if ($sec.title) { [void]$sb.AppendLine(('<h4 style="margin:14px 0 6px;font-size:14px;color:#16304A">{0}</h4>' -f (Get-HtmlEncoded $sec.title))) }
+                [void]$sb.AppendLine('<table><tr><th>Контрагент</th><th style="width:20%">Сумма</th><th style="width:28%">Признаки</th></tr>')
+                foreach ($c in $sec.list) {
+                    $rt = [string]$c.riskText
+                    if (-not $rt) { $rt = [string]($c.flags -join ', ') }
+                    [void]$sb.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>' -f (Get-HtmlEncoded $c.name), (Format-MoneyShort $c.amount), (Get-HtmlEncoded $rt)))
+                }
+                [void]$sb.AppendLine('</table>')
+            }
         }
     } elseif ($null -ne $Verdict.statement -and -not $Verdict.statement.available) {
         [void]$sb.AppendLine('<h2>Анализ банковской выписки</h2>')

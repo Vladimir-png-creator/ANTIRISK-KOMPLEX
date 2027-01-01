@@ -8,6 +8,6 @@ echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0server.ps1" -Port 8090
 if errorlevel 1 (
   echo.
-  echo  Failed to start. Check that port 8090 is free.
+  echo  Failed to start. Free ports 8090-8109 not found.
   pause
 )

@@ -156,6 +156,8 @@ function Complete-Check {
         notApplicable  = $scoreResult.notApplicable
         notChecked     = $scoreResult.notChecked
         persons        = $personResults
+        beneficiaries  = @()
+        groupCompanies = @()
         statement      = $statement
         advice         = @()
         evidenceHash   = ''
@@ -164,6 +166,15 @@ function Complete-Check {
         comment        = ''
     }
 
+    # возможные бенефициары — учредители-физлица из карточки организации
+    # (не зависят от наличия выписки)
+    $verdict.beneficiaries = @(Find-Beneficiaries -Statement $null -Company $Check.subject)
+    # связанные компании (группа): организации того же руководителя / учредителей;
+    # статусы уточняются, если разрешены живые запросы (liveGroupCheck / liveCrossCheck)
+    $liveGroup = $false
+    if ($Options.ContainsKey('liveGroupCheck')) { $liveGroup = [bool]$Options['liveGroupCheck'] }
+    elseif ($Options.ContainsKey('liveCrossCheck')) { $liveGroup = [bool]$Options['liveCrossCheck'] }
+    $verdict.groupCompanies = @(Get-GroupCompanies -Company $Check.subject -Live:$liveGroup)
     $verdict.advice = Get-Recommendations -Verdict $verdict
     $verdict.evidenceHash = Get-VerdictHash -Verdict $verdict
 

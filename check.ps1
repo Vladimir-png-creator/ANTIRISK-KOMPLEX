@@ -10,7 +10,7 @@ Set-Location $script:AppRoot
 . (Join-Path $script:AppRoot 'lib/report.ps1')
 Initialize-Store
 
-$r = Invoke-FullCheck -Inn $Inn -WithStatement $Statement
+$r = Invoke-FullCheck -Inn $Inn -WithStatement $Statement -Options @{ liveCrossCheck = $true }
 if (-not $r.ok) {
     Write-Host ("Ошибка: " + $r.error) -ForegroundColor Red
     exit 1

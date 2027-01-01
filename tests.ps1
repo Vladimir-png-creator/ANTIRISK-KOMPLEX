@@ -423,6 +423,282 @@ $miss38 = @($pl38 | Where-Object { -not $_.birthKnown }).Count
 $ok = (@($pl38).Count -eq 2) -and ($miss38 -eq 2) -and ($pl38[0].role -eq 'director') -and ($pl38[1].role -eq 'founder') -and ($pl38[0].key -eq 'INN:366219106125')
 Assert-Case 'TC-38' 'Шаг уточнения: в списке лиц руководитель и учредители-физлица без дат рождения' $ok ("лиц=" + @($pl38).Count + ", без ДР=" + $miss38)
 
+# ---------------- TC-39: кросс-проверка контрагентов — реальные данные и уровень риска ----------------
+# Подменяем живой источник (Get-CounterpartyLiveInfo) — без выхода в сеть.
+$orig39 = ${function:Get-CounterpartyLiveInfo}
+function Get-CounterpartyLiveInfo {
+    param([string]$Inn)
+    if ($Inn -eq '7707083893') {
+        return @{ found = $true; source = 'ЧЕККО'; inn = $Inn; name = 'ПАО СБЕРБАНК'; status = 'ACTIVE'; liquidation = $false; bankruptcy = $true; intent = $false; invalid = $false; addressMass = 0; massDirector = 0; massFounder = 0 }
+    }
+    if ($Inn -eq '7810981481') {
+        return @{ found = $true; source = 'ЧЕККО'; inn = $Inn; name = 'ООО ТАЙМВЭБ.ТЕХ'; status = 'ACTIVE'; liquidation = $false; bankruptcy = $false; intent = $false; invalid = $false; addressMass = 0; massDirector = 0; massFounder = 0 }
+    }
+    if ($Inn -eq '7701234560') {
+        return @{ found = $true; source = 'ЧЕККО'; inn = $Inn; name = 'ООО АДРЕС-МАСС'; status = 'ACTIVE'; liquidation = $false; bankruptcy = $false; intent = $false; invalid = $false; addressMass = 12; massDirector = 0; massFounder = 0 }
+    }
+    return $null
+}
+$st39 = @{ operations = @(
+    @{ direction = 'out'; counterparty = 'ИВАНОВ ИВАН ИВАНОВИЧ'; counterpartyInn = ''; amount = 90000; purpose = 'выплата' },
+    @{ direction = 'out'; counterparty = 'ПАО СБЕРБАНК'; counterpartyInn = '7707083893'; amount = 50000; purpose = 'оплата' },
+    @{ direction = 'out'; counterparty = 'ООО "ТАЙМВЭБ.ТЕХ"'; counterpartyInn = '7810981481'; amount = 10000; purpose = 'оплата' },
+    @{ direction = 'out'; counterparty = 'ООО "АДРЕС-МАСС"'; counterpartyInn = '7701234560'; amount = 7000; purpose = 'оплата' },
+    @{ direction = 'out'; counterparty = 'ООО "ЛИКВИД"'; counterpartyInn = '7707083894'; amount = 5000; purpose = 'оплата' }
+) }
+$cc39 = Get-CounterpartyCrossCheck -Statement $st39 -Live
+Set-Item -Path function:Get-CounterpartyLiveInfo -Value $orig39
+$c39 = @{}
+foreach ($x in @($cc39.outgoing)) { $c39[$x.name] = $x }
+$r39fl = [string]$c39['ИВАНОВ ИВАН ИВАНОВИЧ'].riskText
+$r39inv = [string]$c39['ООО "ЛИКВИД"'].riskText
+$r39hi = [string]$c39['ПАО СБЕРБАНК'].riskText
+$r39lo = [string]$c39['ООО "ТАЙМВЭБ.ТЕХ"'].riskText
+$r39md = [string]$c39['ООО "АДРЕС-МАСС"'].riskText
+$ok39a = ($c39['ИВАНОВ ИВАН ИВАНОВИЧ'].riskLevel -eq 'unknown') -and ($r39fl -eq 'Не проверялся: нет ИНН')
+$ok39b = ($c39['ООО "ЛИКВИД"'].riskLevel -eq 'unknown') -and ($r39inv -eq 'Не проверялся: некорректный ИНН')
+$ok39c = ($c39['ПАО СБЕРБАНК'].riskLevel -eq 'high') -and ($c39['ПАО СБЕРБАНК'].checked -eq $true) -and ($r39hi -match 'Высокий риск') -and ($r39hi -match 'банкротство')
+$ok39d = ($c39['ООО "ТАЙМВЭБ.ТЕХ"'].riskLevel -eq 'low') -and ($c39['ООО "ТАЙМВЭБ.ТЕХ"'].riskScore -eq 0) -and ($r39lo -match 'Низкий риск')
+$ok39e = ($c39['ООО "АДРЕС-МАСС"'].riskLevel -eq 'medium') -and ($r39md -match 'Средний риск') -and ($r39md -match 'массовый адрес')
+$ok39f = (@($cc39.incoming).Count -eq 0)
+Assert-Case 'TC-39' 'Кросс-проверка: реальный источник, уровни риска и «не проверялся» без ИНН' ($ok39a -and $ok39b -and $ok39c -and $ok39d -and $ok39e -and $ok39f) ("высокий=" + $r39hi + " | низкий=" + $r39lo + " | физлицо=" + $r39fl)
+
+# ---------------- TC-40: кросс-проверка без Live не обращается к сети ----------------
+$cc40 = Get-CounterpartyCrossCheck -Statement $st39
+$all40 = $true
+foreach ($x in (@($cc40.outgoing) + @($cc40.incoming))) { if ($x.checked -ne $false -or $x.riskLevel -ne 'unknown') { $all40 = $false } }
+$s40 = @($cc40.outgoing | Where-Object { $_.inn -eq '7707083893' })
+$ok40 = $all40 -and (@($s40).Count -eq 1) -and ($s40[0].riskText -eq 'Не проверялся: нет данных источника')
+Assert-Case 'TC-40' 'Кросс-проверка без Live: ИНН-контрагенты «не проверялся: нет данных источника»' $ok40 ("записей=" + @($cc40.outgoing).Count + ", без сети=" + $all40)
+
+# ---------------- TC-41: возможные бенефициары определяются из учредителей ----------------
+# Учредитель-физлицо с долей 100% — кандидат; учредитель-юрлицо игнорируется;
+# руководитель сам по себе (без доли) кандидатом не считается.
+$comp41 = @{
+    directorFio = 'Добрынин Сергей Анатольевич'; massDirector = 2
+    founders = @(
+        @{ type = 'person'; fio = 'Неволько Евгений Владимирович'; inn = '362903728190'; share = 100 },
+        @{ type = 'legal'; name = 'ООО "Учредитель"'; innLegal = '7701004455'; share = 0 }
+    )
+}
+$b41 = @(Find-Beneficiaries -Statement $null -Company $comp41)
+$ok41a = (@($b41).Count -eq 1) -and ($b41[0].name -eq 'Неволько Евгений Владимирович') -and ($b41[0].inn -eq '362903728190') -and ([double]$b41[0].share -eq 100) -and ([string]$b41[0].reason -match 'учредитель') -and ([string]$b41[0].reason -match '100%')
+$comp41dir = @{ directorFio = 'Иванов Иван Иванович'; massDirector = 3; founders = @() }
+$b41dir = @(Find-Beneficiaries -Statement $null -Company $comp41dir)
+$ok41b = (@($b41dir).Count -eq 0)
+$comp41sort = @{ founders = @(
+    @{ type = 'person'; fio = 'Второй Учредитель'; inn = ''; share = 40 },
+    @{ type = 'person'; fio = 'Первый Учредитель'; inn = ''; share = 60 }
+) }
+$b41s = @(Find-Beneficiaries -Statement $null -Company $comp41sort)
+$ok41c = (@($b41s).Count -eq 2) -and ($b41s[0].name -eq 'Первый Учредитель') -and ([double]$b41s[1].share -eq 40)
+$ok41 = $ok41a -and $ok41b -and $ok41c
+$detail41 = ''
+if (@($b41).Count -gt 0) { $detail41 = [string]$b41[0].name + ' ' + [string]$b41[0].inn + ' — ' + [string]$b41[0].reason }
+Assert-Case 'TC-41' 'Бенефициары: учредители-физлица из карточки (доля, ИНН), руководитель не кандидат' $ok41 ("кандидаты=" + @($b41).Count + ", " + $detail41 + "; порядок=" + (@($b41s | ForEach-Object { $_.name }) -join ' > '))
+
+# ---------------- TC-42: журнал — автоочистка записей старше 3 дней ----------------
+# Работаем во временной папке данных, реальный журнал не затрагивается.
+$origDataDir42 = $script:DataDir
+$origCache42 = $script:ChecksCache
+$tmp42 = Join-Path $env:TEMP ('antirisk_tc42_' + [guid]::NewGuid().ToString('N'))
+$script:DataDir = $tmp42
+$script:ChecksCache = $null
+Initialize-Store
+$days42 = Get-JournalRetentionDays
+$cFresh42 = New-Check -Inn '7701234560'
+$cOld42 = New-Check -Inn '7701234560'
+$cOld42.startedAt = (Get-Date).ToUniversalTime().AddDays(-4).ToString('yyyy-MM-ddTHH:mm:ssZ')
+Save-Check $cOld42
+$removed42 = Remove-OldChecks
+$left42 = @((Get-Checks).items)
+$leftIds42 = @($left42 | ForEach-Object { [string]$_.checkId })
+$ok42a = ($removed42 -eq 1) -and ($left42.Count -eq 1) -and ($leftIds42[0] -eq $cFresh42.checkId)
+# автоочистка срабатывает и сама — при создании новой проверки (New-Check)
+$cOld42b = New-Check -Inn '7701234560'
+$cOld42b.startedAt = (Get-Date).ToUniversalTime().AddDays(-4).ToString('yyyy-MM-ddTHH:mm:ssZ')
+Save-Check $cOld42b
+$cNew42 = New-Check -Inn '7701234560'
+$left42b = @((Get-Checks).items)
+$leftIds42b = @($left42b | ForEach-Object { [string]$_.checkId })
+$ok42b = ($left42b.Count -eq 2) -and ($leftIds42b -notcontains $cOld42b.checkId) -and ($leftIds42b -contains $cNew42.checkId)
+$ok42 = ($days42 -eq 3) -and $ok42a -and $ok42b
+Assert-Case 'TC-42' 'Журнал: автоочистка удаляет записи старше 3 дней (явно и при новой проверке)' $ok42 ("срок=" + $days42 + " дн., удалено=" + $removed42 + ", осталось=" + $left42.Count + ", после New-Check=" + $left42b.Count)
+
+# ---------------- TC-43: срок хранения из настроек storage.journalDays ----------------
+$base43 = @((Get-Checks).items).Count
+$s43 = Get-Settings
+$s43['storage'] = @{ journalDays = 10 }
+Save-Settings $s43
+$cOld43 = New-Check -Inn '7712345671'
+$cOld43.startedAt = (Get-Date).ToUniversalTime().AddDays(-5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+Save-Check $cOld43
+$days43 = Get-JournalRetentionDays
+$removed43a = Remove-OldChecks
+$left43a = @((Get-Checks).items).Count
+$removed43b = Remove-OldChecks -Days 3
+$left43b = @((Get-Checks).items).Count
+$ok43 = ($days43 -eq 10) -and ($removed43a -eq 0) -and ($left43a -eq ($base43 + 1)) -and ($removed43b -eq 1) -and ($left43b -eq $base43)
+Assert-Case 'TC-43' 'Журнал: срок хранения берётся из storage.journalDays' $ok43 ("срок=" + $days43 + ", при 10 дн. удалено=" + $removed43a + ", при 3 дн. удалено=" + $removed43b)
+
+# ---------------- TC-44: кнопка «Очистить журнал» — Clear-Checks ----------------
+$cleared44 = Clear-Checks
+$left44 = @((Get-Checks).items).Count
+$cleared44b = Clear-Checks
+$raw44 = [System.IO.File]::ReadAllText((Join-Path $tmp42 'checks.json'), [System.Text.Encoding]::UTF8)
+$json44 = $raw44 | ConvertFrom-Json
+$fileItems44 = 0
+if ($null -ne $json44.items) { $fileItems44 = @($json44.items).Count }
+$ok44 = ($cleared44 -eq $base43) -and ($left44 -eq 0) -and ($cleared44b -eq 0) -and ($fileItems44 -eq 0)
+Assert-Case 'TC-44' 'Журнал: полная очистка (Clear-Checks) удаляет все записи из памяти и файла' $ok44 ("удалено=" + $cleared44 + ", осталось=" + $left44 + ", в файле=" + $fileItems44)
+
+# вернуть реальную папку данных
+$script:DataDir = $origDataDir42
+$script:ChecksCache = $origCache42
+try { Remove-Item -LiteralPath $tmp42 -Recurse -Force } catch { }
+
+# ---------------- TC-45: кросс-проверка — ТОП-5 поступлений и ТОП-5 списаний ----------------
+$ops45 = @()
+$i45 = 1
+foreach ($amt in @(700, 100, 500, 300, 900, 200, 400)) {
+    $ops45 += @{ direction = 'in'; counterparty = ('ПЛАТЕЛЬЩИК ' + $i45); counterpartyInn = ''; amount = $amt; purpose = 'оплата' }
+    $ops45 += @{ direction = 'out'; counterparty = ('ПОЛУЧАТЕЛЬ ' + $i45); counterpartyInn = ''; amount = ($amt * 10); purpose = 'оплата' }
+    $i45++
+}
+$st45 = @{ operations = $ops45 }
+$cc45 = Get-CounterpartyCrossCheck -Statement $st45
+$in45 = @($cc45.incoming)
+$out45 = @($cc45.outgoing)
+$inAmts45 = @($in45 | ForEach-Object { [double]$_.amount })
+$outAmts45 = @($out45 | ForEach-Object { [double]$_.amount })
+$inDesc45 = $true; $outDesc45 = $true
+for ($k = 1; $k -lt $inAmts45.Count; $k++) { if ($inAmts45[$k] -gt $inAmts45[$k - 1]) { $inDesc45 = $false } }
+for ($k = 1; $k -lt $outAmts45.Count; $k++) { if ($outAmts45[$k] -gt $outAmts45[$k - 1]) { $outDesc45 = $false } }
+$inNames45 = @($in45 | ForEach-Object { $_.name })
+$ok45 = ($in45.Count -eq 5) -and ($out45.Count -eq 5) -and $inDesc45 -and $outDesc45 -and ($in45[0].name -eq 'ПЛАТЕЛЬЩИК 5') -and ($in45[4].name -eq 'ПЛАТЕЛЬЩИК 4') -and ($out45[0].name -eq 'ПОЛУЧАТЕЛЬ 5') -and ($outAmts45[0] -eq 9000) -and ($inNames45 -notcontains 'ПЛАТЕЛЬЩИК 2') -and ($inNames45 -notcontains 'ПЛАТЕЛЬЩИК 6')
+Assert-Case 'TC-45' 'Кросс-проверка: ТОП-5 поступлений и ТОП-5 списаний, сортировка по сумме' $ok45 ("поступления: " + (($in45 | ForEach-Object { $_.name + '=' + $_.amount }) -join '; ') + " | списания: " + (($out45 | ForEach-Object { $_.name + '=' + $_.amount }) -join '; '))
+
+# ---------------- TC-46: очищенная выручка — помесячная разбивка ----------------
+$st46 = @{ dateFrom = '2026-01-01'; dateTo = '2026-02-28'; operations = @(
+    @{ date = '2026-01-10'; direction = 'in'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 1000; purpose = 'оплата по договору' },
+    @{ date = '2026-01-15'; direction = 'in'; counterparty = 'ПАО "БАНК"'; amount = 5000; purpose = 'кредит по договору' },
+    @{ date = '2026-02-05'; direction = 'in'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 2000; purpose = 'оплата по договору' },
+    @{ date = '2026-02-20'; direction = 'in'; counterparty = 'ООО "ЗАКАЗЧИК"'; amount = 300; purpose = 'возврат оплаты' },
+    @{ date = '2026-02-10'; direction = 'out'; counterparty = 'ООО "ПОСТАВЩИК"'; amount = 500; purpose = 'оплата по договору' }
+) }
+$m46 = Get-StatementMetrics -Statement $st46
+$cr46 = Get-CleanRevenue -Statement $st46 -Metrics $m46
+$mon46 = @($cr46.monthly)
+$ok46 = ($mon46.Count -eq 2) -and ($mon46[0].month -eq '2026-01') -and ($mon46[1].month -eq '2026-02') -and ([double]$mon46[0].sumIn -eq 6000) -and ([double]$mon46[0].excluded -eq 5000) -and ([double]$mon46[0].cleanRevenue -eq 1000) -and ([double]$mon46[1].sumIn -eq 2300) -and ([double]$mon46[1].excluded -eq 300) -and ([double]$mon46[1].cleanRevenue -eq 2000) -and ([double]$cr46.cleanRevenue -eq 3000)
+Assert-Case 'TC-46' 'Очищенная выручка по месяцам: янв 1000 / фев 2000, итог 3000' $ok46 ("месяцы: " + (($mon46 | ForEach-Object { $_.month + ': поступления=' + $_.sumIn + ', исключено=' + $_.excluded + ', очищено=' + $_.cleanRevenue }) -join ' | '))
+
+# ---------------- TC-47: быстрые списания на большой выписке — точность и скорость ----------------
+# 1800 поступлений 01.03.2026 и 200 на 01.06.2026 (по 100), 2000 списаний 02.03.2026 (по 100).
+# В окне 2 дня у поступлений 01.03 — все списания, у поступлений 01.06 — ноль.
+# Ожидается fastShare = (1800 × 100) / 200000 = 0.9; старый двойной цикл здесь считался минутами.
+$ops47 = New-Object System.Collections.ArrayList
+for ($k = 0; $k -lt 1800; $k++) { [void]$ops47.Add(@{ date = '2026-03-01'; direction = 'in'; counterparty = 'ООО "П"'; amount = 100; purpose = 'оплата' }) }
+for ($k = 0; $k -lt 200; $k++) { [void]$ops47.Add(@{ date = '2026-06-01'; direction = 'in'; counterparty = 'ООО "П"'; amount = 100; purpose = 'оплата' }) }
+for ($k = 0; $k -lt 2000; $k++) { [void]$ops47.Add(@{ date = '2026-03-02'; direction = 'out'; counterparty = 'ООО "К"'; amount = 100; purpose = 'оплата' }) }
+$st47 = @{ dateFrom = '2026-03-01'; dateTo = '2026-06-30'; operations = @($ops47) }
+$sw47 = [System.Diagnostics.Stopwatch]::StartNew()
+$m47 = Get-StatementMetrics -Statement $st47
+$sw47.Stop()
+$ok47 = ([math]::Abs([double]$m47.fastShare - 0.9) -lt 0.001) -and ($sw47.Elapsed.TotalSeconds -lt 15)
+Assert-Case 'TC-47' 'Быстрые списания на 4000 операций: fastShare=0,9 и менее 15 с' $ok47 ("fastShare=" + $m47.fastShare + ", время=" + [math]::Round($sw47.Elapsed.TotalSeconds, 2) + " с")
+
+# ---------------- TC-48: связанные компании (группа) извлекаются из карточки ЧЕККО ----------------
+# Синтетическая карточка ЧЕККО: связи руководителя и учредителей (перечни ОГРН),
+# учредитель-юрлицо; собственная организация (ОГРН 1157746012345) не попадает в список.
+$origInvokeChecko48 = ${function:Invoke-Checko}
+$script:synthCard48 = @{
+    'ИНН' = '7701234560'; 'ОГРН' = '1157746012345'
+    'НаимПолн' = 'ООО "Тест Групп"'; 'НаимСокр' = 'Тест Групп'
+    'Статус' = @{ 'Наим' = 'Действует'; 'Код' = '001' }
+    'ЮрАдрес' = @{ 'АдресРФ' = 'г. Москва'; 'Недост' = $false; 'МассАдрес' = $false }
+    'ОКВЭД' = @{ 'Код' = '49.41'; 'Наим' = 'Перевозки' }
+    'УстКап' = @{ 'Сумма' = 10000 }
+    'СЧР' = 5
+    'Руковод' = @(
+        @{ 'ФИО' = 'Иванов Иван Иванович'; 'ИНН' = '770100112233'; 'Недост' = $false; 'МассРуковод' = $false; 'СвязРуковод' = @('1027700132195'); 'СвязУчред' = @('1027700132195') }
+    )
+    'Учред' = @{
+        'ФЛ' = @(
+            @{ 'ФИО' = 'Петров Пётр Петрович'; 'ИНН' = '770100112244'; 'Недост' = $false; 'Доля' = @{ 'Процент' = 75.0 }; 'СвязУчред' = @('1027700000001', '1157746012345'); 'СвязРуковод' = @('1027700000003') }
+        )
+        'РосОрг' = @(
+            @{ 'НаимСокр' = 'ООО "Холдинг"'; 'ИНН' = '7707083893'; 'ОГРН' = '1027700000001'; 'Доля' = @{ 'Процент' = 25.0 } }
+        )
+        'ИнОрг' = @()
+    }
+}
+function Invoke-Checko { param([Parameter(Mandatory)][string]$Method, [hashtable]$Params = @{}) return $script:synthCard48 }
+$card48 = Get-CheckoCompanyCard -Inn '7701234560'
+Set-Item -Path function:Invoke-Checko -Value $origInvokeChecko48
+$lo48 = @($card48.linkedOrgs)
+$lo48map = @{}
+foreach ($o in $lo48) { if ($null -ne $o) { $lo48map[[string]$o.ogrn] = $o } }
+$o1 = $lo48map['1027700132195']; $o2 = $lo48map['1027700000001']; $o3 = $lo48map['1027700000003']
+$ok48 = ($lo48.Count -eq 3) -and (-not $lo48map.ContainsKey('1157746012345')) -and ($null -ne $o1) -and (@($o1.relations).Count -eq 2) -and (@($o1.relations) -contains 'руководитель — Иванов Иван Иванович') -and (@($o1.relations) -contains 'учредитель — Иванов Иван Иванович') -and ($null -ne $o2) -and ($o2.name -eq 'ООО "Холдинг"') -and ($o2.inn -eq '7707083893') -and (@($o2.relations).Count -eq 2) -and (@($o2.relations | Where-Object { $_ -like '*учредитель (юрлицо)*' }).Count -eq 1) -and ($null -ne $o3) -and (@($o3.relations) -contains 'руководитель — Петров Пётр Петрович')
+$rel48 = ''
+foreach ($o in $lo48) { if ($null -ne $o) { $rel48 += [string]$o.ogrn + '[' + (@($o.relations) -join '; ') + '] ' } }
+Assert-Case 'TC-48' 'Связанные компании: связи руководителя/учредителей из карточки, без своей организации' $ok48 ("записей=" + $lo48.Count + ": " + $rel48)
+
+# ---------------- TC-49: блок «Связанные компании (группа)» — статусы по ОГРН ----------------
+$origGroupLive49 = ${function:Get-CompanyLiveInfoByOgrn}
+function Get-CompanyLiveInfoByOgrn {
+    param([string]$Ogrn)
+    if ($Ogrn -eq '1027700132195') { return @{ found = $true; source = 'ЧЕККО'; inn = '7707083893'; name = 'ООО "РУСАВТО"'; status = 'LIQUIDATED'; liquidation = $true; bankruptcy = $false; intent = $false; invalid = $false; addressMass = 0; massDirector = 0; massFounder = 0 } }
+    if ($Ogrn -eq '1027700000001') { return @{ found = $true; source = 'ЧЕККО'; inn = '7701234560'; name = 'ООО "ХОЛДИНГ"'; status = 'ACTIVE'; liquidation = $false; bankruptcy = $false; intent = $false; invalid = $true; addressMass = 0; massDirector = 0; massFounder = 0 } }
+    return $null
+}
+$comp49 = @{ linkedOrgs = @(
+    @{ ogrn = '1027700132195'; inn = ''; name = ''; relations = @('руководитель — Иванов Иван Иванович') },
+    @{ ogrn = '1027700000001'; inn = ''; name = ''; relations = @('учредитель — Петров Пётр Петрович') },
+    @{ ogrn = '1027700000003'; inn = ''; name = 'ООО "БЕЗ СВЯЗИ"'; relations = @('руководитель — Петров Пётр Петрович') }
+) }
+$grp49 = @(Get-GroupCompanies -Company $comp49 -Live)
+$grp49off = @(Get-GroupCompanies -Company $comp49)
+Set-Item -Path function:Get-CompanyLiveInfoByOgrn -Value $origGroupLive49
+$ok49 = ($grp49.Count -eq 3) -and ($grp49[0].name -eq 'ООО "РУСАВТО"') -and ($grp49[0].inn -eq '7707083893') -and ($grp49[0].statusText -eq 'прекратила деятельность') -and ($grp49[0].checked -eq $true) -and ($grp49[1].statusText -eq 'действующая; недостоверные сведения ЕГРЮЛ') -and ($grp49[1].checked -eq $true) -and ($grp49[2].checked -eq $false) -and ($grp49[2].statusText -eq 'нет данных источника') -and ($grp49[2].name -eq 'ООО "БЕЗ СВЯЗИ"') -and (@($grp49off | Where-Object { $_.checked }).Count -eq 0) -and ($grp49off[0].statusText -eq 'не проверялся')
+Assert-Case 'TC-49' 'Связанные компании: статусы по ОГРН (прекратила/действующая/недостоверные), без Live — не проверялся' $ok49 ("1: " + $grp49[0].name + ' — ' + $grp49[0].statusText + ' | 2: ' + $grp49[1].name + ' — ' + $grp49[1].statusText + ' | 3: ' + $grp49[2].statusText)
+
+# ---------------- TC-50: арбитражные дела (bank-checkup) → IB-25 ----------------
+# Синтетический реестр bank-checkup: 3 дела (2 ответчик, 1 истец). Проверяем разбор
+# по ролям и срабатывание компанейского индикатора IB-25; без дел-ответчика — clean,
+# без данных legalCases — notChecked.
+$reg50 = @{ legalCases = @{ total = 3; totalClaim = 1722975; items = @(
+    @{ number = 'А14-8835/2026'; date = '2026-05-25'; court = 'АС Воронежской области'; role = 'defendant'; claim = 1548600; active = $true; outcome = 'Дело рассматривается'; url = 'https://kad.arbitr.ru/Card/x' },
+    @{ number = 'А53-15734/2025'; date = '2025-05-07'; court = 'АС Ростовской области'; role = 'defendant'; claim = 124375; active = $false; outcome = 'Требования удовлетворены'; url = '' },
+    @{ number = 'А14-134/2023'; date = '2023-01-09'; court = 'АС Воронежской области'; role = 'plaintiff'; claim = 50000; active = $false; outcome = 'Отказано'; url = '' }
+) } }
+$comp50 = ConvertTo-HashtableDeep (Get-DemoCompany '7701234560')
+$bc50 = Merge-BankCheckupRegistry -Company $comp50 -Registry $reg50
+$arb50 = $comp50['legalCases']
+$avail50 = Get-SourceAvailability
+$ib25 = @(Get-LeIndicators -Company $comp50 -Avail $avail50 | Where-Object { $_.code -eq 'IB-25' })
+
+$reg50b = @{ legalCases = @{ total = 1; totalClaim = 50000; items = @(
+    @{ number = 'А14-134/2023'; date = '2023-01-09'; court = 'АС Воронежской области'; role = 'plaintiff'; claim = 50000; active = $false; outcome = 'Отказано'; url = '' }
+) } }
+$comp50b = ConvertTo-HashtableDeep (Get-DemoCompany '7701234560')
+$bc50b = Merge-BankCheckupRegistry -Company $comp50b -Registry $reg50b
+$ib25b = @(Get-LeIndicators -Company $comp50b -Avail $avail50 | Where-Object { $_.code -eq 'IB-25' })
+
+$comp50c = ConvertTo-HashtableDeep (Get-DemoCompany '7701234560')
+$bc50c = Merge-BankCheckupRegistry -Company $comp50c -Registry @{ }
+$ib25c = @(Get-LeIndicators -Company $comp50c -Avail $avail50 | Where-Object { $_.code -eq 'IB-25' })
+
+$ok50 = ($bc50.legalCases -eq 3) -and ([bool]$arb50.checked -eq $true) -and ([int]$arb50.defendantCount -eq 2) -and ([double]$arb50.defendantSum -eq 1672975) -and ([int]$arb50.defendantActive -eq 1) -and ([int]$arb50.plaintiffCount -eq 1) -and (@($arb50.items).Count -eq 3) -and ($ib25.Count -eq 1) -and ($ib25[0].status -eq 'fired') -and ([string]$ib25[0].fact -match 'ответчика: 2') -and ($ib25b.Count -eq 1) -and ($ib25b[0].status -eq 'clean') -and ($ib25c.Count -eq 1) -and ($ib25c[0].status -eq 'notChecked')
+Assert-Case 'TC-50' 'Арбитраж bank-checkup: разбор ролей (ответчик/истец) и IB-25 (fired/clean/notChecked)' $ok50 ("ответчик: дел=" + [int]$arb50.defendantCount + ", сумма=" + [double]$arb50.defendantSum + ", активных=" + [int]$arb50.defendantActive + "; IB-25=" + $ib25[0].status + " — " + [string]$ib25[0].fact + " | без ответчика=" + $ib25b[0].status + " | без данных=" + $ib25c[0].status)
+
+# ---------------- TC-51: IP-08 физлица — данные о судах или «не проверено» ----------------
+$ip08f = Get-PersonCourtIndicator -DemoPerson @{ courts = @{ count = 2; amount = 500000 } }
+$ip08c = Get-PersonCourtIndicator -DemoPerson @{ courts = @{ count = 0; amount = 0 } }
+$ip08n = Get-PersonCourtIndicator -DemoPerson $null
+$ok51 = ($ip08f.status -eq 'fired') -and ([string]$ip08f.fact -match 'ответчика: 2') -and ($ip08c.status -eq 'clean') -and ($ip08n.status -eq 'notChecked')
+Assert-Case 'TC-51' 'IP-08 физлица: суды из данных, без данных — «не проверено» (а не «споров не выявлено»)' $ok51 ("с судами=" + $ip08f.status + " (" + [string]$ip08f.fact + ") | без судов=" + $ip08c.status + " | нет данных=" + $ip08n.status)
+
 # ---------------- итог ----------------
 Write-Host ""
 Write-Host ("  " + ('-' * 70)) -ForegroundColor DarkGray

@@ -280,9 +280,18 @@ function Invoke-StageLe {
             if ($bc.ok) {
                 $bkText = 'нет'
                 if ($company.fedresurs.bankruptcy) { $bkText = 'да' }
-                Add-Log $Check 'le.bankCheckup' ("bank-checkup: ЕФРСБ проверен, банкротство — " + $bkText + "; арбитражных дел: " + $bc.legalCases + "; исполнительных производств: " + $bc.enforcements) | Out-Null
+                $defCnt = 0; $defSum = 0.0; $defActive = 0
+                if ($null -ne $bc.arbitration) {
+                    $defCnt = [int]$bc.arbitration.defendantCount
+                    $defSum = [double]$bc.arbitration.defendantSum
+                    $defActive = [int]$bc.arbitration.defendantActive
+                }
+                Add-Log $Check 'le.bankCheckup' ("bank-checkup: ЕФРСБ проверен, банкротство — " + $bkText + "; арбитражных дел: " + $bc.legalCases + " (в качестве ответчика: " + $defCnt + "); исполнительных производств: " + $bc.enforcements) | Out-Null
                 if ($bc.legalCases -gt 0) {
                     Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'ARBITRAZH.TOTAL' -Value $bc.legalCases -Unit 'дел' -Source 'bank-checkup' -Conf 0.9 -Note ('сумма исков: ' + (Format-Num ([double]$bc.legalCasesSum) 0) + ' ₽')) | Out-Null
+                }
+                if ($defCnt -gt 0) {
+                    Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'ARBITRAZH.DEFENDANT' -Value $defCnt -Unit 'дел' -Source 'bank-checkup' -Conf 0.9 -Note ('сумма требований как ответчика: ' + (Format-Num $defSum 0) + ' ₽; в производстве: ' + $defActive)) | Out-Null
                 }
                 if ($bc.enforcements -gt 0) {
                     Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'FSSP.TOTAL' -Value $bc.enforcements -Unit 'произв.' -Source 'bank-checkup' -Conf 0.9 -Note ('задолженность: ' + (Format-Num ([double]$bc.enforcementsDebt) 0) + ' ₽')) | Out-Null
@@ -294,6 +303,9 @@ function Invoke-StageLe {
     }
 
     # ---------- реквизиты ----------
+    $linkedOrgsTmp = Get-Prop $company 'linkedOrgs'
+    if ($null -eq $linkedOrgsTmp) { $linkedOrgsTmp = @() }
+    $arbSubject = Get-Prop $company 'legalCases'
     $Check.subject = @{
         subjectId = $subjectId
         type      = $Check.subjectType
@@ -313,7 +325,10 @@ function Invoke-StageLe {
         directorFio = $company.director.fio
         directorInn = $company.director.inn
         directorBirthDate = $company.director.birthDate
+        massDirector = [int](Get-Prop $company 'massDirector')
         founders = @($company.founders)
+        linkedOrgs = @($linkedOrgsTmp)
+        arbitration = $arbSubject
     }
 
     Add-Fact $Check (New-Fact -SubjectId $subjectId -Code 'REQ.NAME' -Value $company.name -Source $factSource -Conf 1.0) | Out-Null
@@ -584,6 +599,27 @@ function Get-LeIndicators {
             -Threshold 'значение встречается у 5 и более организаций' -Source 'Граф связей' `
             -FactText ("телефон встречается у " + $phCount + " организаций") `
             -Status (Get-FireStatus ($phCount -ge 5))
+
+    # IB-25 судебные споры (арбитраж) как ответчик — по данным bank-checkup (legalCases)
+    $arbData = Get-Prop $Company 'legalCases'
+    if ($null -ne $arbData -and [bool](Get-Prop $arbData 'checked')) {
+        $defCnt = [int](Get-Prop $arbData 'defendantCount')
+        $defSum = [double](Get-Prop $arbData 'defendantSum')
+        $defActive = [int](Get-Prop $arbData 'defendantActive')
+        $arbFact = 'в качестве ответчика дел нет'
+        if ($defCnt -gt 0) {
+            $arbFact = 'в качестве ответчика: ' + $defCnt + ' дел на сумму ' + (Format-Num $defSum 0) + ' ₽'
+            if ($defActive -gt 0) { $arbFact += ' (в производстве: ' + $defActive + ')' }
+        }
+        $res += New-IndicatorResult -Code 'IB-25' -Title 'Судебные споры (арбитраж) как ответчик' -P 0.15 -Conf 0.4 `
+                -Threshold 'наличие арбитражных дел, где организация выступает ответчиком' -Source 'Арбитраж / суды' `
+                -FactText $arbFact `
+                -Status (Get-FireStatus ($defCnt -gt 0))
+    } else {
+        $res += New-IndicatorResult -Code 'IB-25' -Title 'Судебные споры (арбитраж) как ответчик' -P 0.15 -Conf 0.4 `
+                -Threshold 'наличие арбитражных дел, где организация выступает ответчиком' -Source 'Арбитраж / суды' `
+                -Status 'notChecked' -Note 'Нет данных арбитража: bank-checkup не подключён или не вернул сведения'
+    }
 
     # IB-23 лицензия при лицензируемом ОКВЭД — в демо не проверяем
     $res += New-IndicatorResult -Code 'IB-23' -Title 'Отсутствие лицензии при лицензируемом ОКВЭД' -P 0.15 -Conf 0.4 `
